@@ -4,7 +4,7 @@ Spring Boot 4 integration of the [`workflow`](https://github.com/A-N-O-D-E-R/wor
 engines declared in configuration, tasks as Spring beans, durable PostgreSQL storage, and a
 `WorkflowEngine` facade to start, resume and reopen cases.
 
-- Java 25, Spring Boot 4.1, `io.github.a-n-o-d-e-r:workflow` 0.1.
+- Java 25, Spring Boot 4.1, `io.github.a-n-o-d-e-r:workflow` 0.2.
 - License: Apache 2.0.
 
 ## Installation
@@ -13,7 +13,7 @@ engines declared in configuration, tasks as Spring beans, durable PostgreSQL sto
 <dependency>
     <groupId>io.github.a-n-o-d-e-r</groupId>
     <artifactId>workflow-spring-boot-starter</artifactId>
-    <version>0.1.0</version>
+    <version>0.2.0</version>
 </dependency>
 <!-- for the JDBC storage -->
 <dependency>
@@ -33,13 +33,27 @@ class Approval implements ContextualTask {
     @Override
     public TaskResponse execute(WorkflowContext context) {
         return isApproved(context.getCaseId())
-                ? new TaskResponse(StepResponseType.OK_PROCEED, "", "")
-                : new TaskResponse(StepResponseType.OK_PEND, "", "approvers"); // waits in a work basket
+                ? StepResponses.proceed()
+                : StepResponses.pend("approvers"); // waits in a work basket; resuming runs the next step
+    }
+}
+
+@Route("amountRoute")
+class AmountRoute implements ContextualRoute {
+    @Override
+    public RouteResponse execute(WorkflowContext context) {
+        return StepResponses.branch((Integer) Variables.get(context, "amount") > 1000 ? "manual" : "auto");
     }
 }
 ```
 
-`InvokableTask` (no context) is accepted too. Routes are `InvokableRoute` or `ContextualRoute` beans.
+`InvokableTask`/`InvokableRoute` (no context) are accepted too; `@Task`/`@Route` beans that
+implement neither interface fail at startup.
+
+- `StepResponses`: `proceed()`, `pend(basket)`, `pendAndRetry(basket)`, `error(message)` (pends in
+  the configured error work basket), `branch(...)`, `routeError(message)`.
+- `Variables`: `set(context, name, value)` / `get(context, name)` / `of(map)` with the variable type
+  inferred from the value.
 
 ```yaml
 workflow:
@@ -59,7 +73,32 @@ engine.startWorkflow("order-42", "main", List.of("prepare", "approval"), Map.of(
 engine.resumeWorkflow("order-42", "main", null);
 ```
 
-Each step of a definition built from bean names is named after its bean.
+Each step of a definition built from bean names is named after its bean. A definition stored as a
+journey JSON document (wrapped in `{"journey": ...}` or bare) is parsed with
+`WorkflowEngine.parseDefinition(json)`.
+
+After `startWorkflow`/`resumeWorkflow`, `engine.statusOf(context)` tells whether the case is
+`COMPLETED`, `PENDING` (in a work basket) or `FAILED` (in the error work basket).
+
+`engine.caseInfo(caseId)` reads the persisted state of any case (status, work basket, pending step,
+error of the failed step, variables). `engine.cancelWorkflow(caseId)` cancels a case that has not
+completed: it can no longer be resumed and `caseInfo` reports it `CANCELLED` (process variable
+`workflow_cancelled`). Like a resume, serialize it with other operations on the same case.
+
+### Step interceptors
+
+A `StepInterceptor` bean runs around every task and route (step history, metrics, tracing); several
+run in `@Order` order:
+
+```java
+@Component
+class Timing implements StepInterceptor {
+    public TaskResponse aroundTask(WorkflowContext context, String component, Supplier<TaskResponse> next) {
+        long start = System.nanoTime();
+        try { return next.get(); } finally { record(component, System.nanoTime() - start); }
+    }
+}
+```
 
 ## Configuration
 
@@ -75,7 +114,7 @@ Each step of a definition built from bean names is named after its bean.
 | `workflow.engines[n].storage.jdbc.counter-table` | `workflow_counter` | Counters table |
 | `workflow.engines[n].storage.jdbc.initialize-schema` | `false` | Create both tables at startup |
 | `workflow.engines[n].storage.file-path` | `./workflow-data` | Directory of the `file` storage |
-| `workflow.engines[n].storage.custom-bean-name` | — | `CommonService` bean of the `custom` storage |
+| `workflow.engines[n].storage.custom-bean-name` | — | `WorkflowStore` bean of the `custom` storage |
 | `workflow.engines[n].sla.enabled` | `false` | Pass SLA milestones to an `SlaQueueManager` |
 
 ### Storage
@@ -85,13 +124,14 @@ Each step of a definition built from bean names is named after its bean.
   case after a restart. DDL: `classpath:com/anode/workflow/spring/storage/schema-postgresql.sql`.
 - **file** — one JSON file per key; development only.
 - **memory** — lost on restart; tests and demos.
-- **custom** — your own `CommonService` bean.
+- **custom** — your own `com.anode.workflow.storage.WorkflowStore` bean (`get`, `saveOrUpdate`, `incrCounter`).
 
 ### Custom components
 
 `@WorkflowComponentFactory`, `@WorkflowEventHandler` and `@SlaQueueManagerComponent` are
 `@Component`s: annotate your `WorkflowComponantFactory`, `EventHandler` or `SlaQueueManager` and it
 replaces the default (bean lookup by step component name, no-op handler, no-op SLA manager).
+Step interceptors only apply to the default factory.
 
 ## Concurrency
 

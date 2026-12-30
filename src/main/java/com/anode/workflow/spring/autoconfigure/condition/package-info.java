@@ -25,7 +25,7 @@
  *     // engine uses JDBC storage
  *
  *     @Bean
- *     public CommonService jpaCommonService() {
+ *     public WorkflowStore jpaCommonService() {
  *         return new JdbcWorkflowStore(...);
  *     }
  * }

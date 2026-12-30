@@ -6,19 +6,23 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-import org.springframework.aop.support.AopUtils;
 import org.springframework.context.ApplicationContext;
 import org.springframework.stereotype.Component;
+import org.springframework.util.ClassUtils;
 
+import com.anode.workflow.entities.steps.InvokableRoute;
 import com.anode.workflow.entities.steps.InvokableTask;
+import com.anode.workflow.spring.autoconfigure.annotations.Route;
 import com.anode.workflow.spring.autoconfigure.annotations.Task;
+import com.anode.workflow.spring.autoconfigure.runtime.ContextualRoute;
 import com.anode.workflow.spring.autoconfigure.runtime.ContextualTask;
 import com.anode.workflow.spring.autoconfigure.util.BeanNameValidator;
 
 import jakarta.annotation.PostConstruct;
 
 /**
- * Scans the classpath for classes annotated with {@link Task} and builds a registry.
+ * Indexes the {@link Task} beans of the context, and checks the {@link Route} beans implement a route
+ * interface.
  *
  * <p>This component automatically discovers all task implementations during application startup
  * and makes them available for workflow execution. Tasks can be looked up either by their
@@ -94,20 +98,19 @@ public class TaskScanner {
         return taskNameIndex.get(taskName);
     }
 
-    /** SCAN AND BUILD REGISTRY **/
     /**
-     * Indexes the context's {@code @Task} beans. {@code @Task} is a {@code @Component}, so Spring's
-     * own component scanning already found them: no classpath scanning here.
+     * Indexes the context's {@code @Task} beans and checks its {@code @Route} beans. {@code @Task}
+     * and {@code @Route} are {@code @Component}s, so Spring's own component scanning already found
+     * them. Only bean definitions are read: the beans are not created here, so a task may depend
+     * on beans that depend on the {@code WorkflowEngine}.
      */
     private void scan() {
-        for (Map.Entry<String, Object> entry : context.getBeansWithAnnotation(Task.class).entrySet()) {
-            String beanName = entry.getKey();
-            Object bean = entry.getValue();
-            Class<?> clazz = AopUtils.getTargetClass(bean);
+        for (String beanName : context.getBeanNamesForAnnotation(Task.class)) {
+            Class<?> clazz = typeOf(beanName);
             Task annotation = context.findAnnotationOnBean(beanName, Task.class);
 
             BeanNameValidator.validate(beanName, clazz);
-            if (!(bean instanceof InvokableTask) && !(bean instanceof ContextualTask)) {
+            if (!InvokableTask.class.isAssignableFrom(clazz) && !ContextualTask.class.isAssignableFrom(clazz)) {
                 throw new IllegalStateException("Bean '" + beanName
                         + "' is annotated with @Task but implements neither InvokableTask nor ContextualTask");
             }
@@ -118,6 +121,22 @@ public class TaskScanner {
             registry.put(beanName, descriptor);
             taskNameIndex.put(taskName, descriptor);
         }
+        for (String beanName : context.getBeanNamesForAnnotation(Route.class)) {
+            Class<?> clazz = typeOf(beanName);
+            BeanNameValidator.validate(beanName, clazz);
+            if (!InvokableRoute.class.isAssignableFrom(clazz) && !ContextualRoute.class.isAssignableFrom(clazz)) {
+                throw new IllegalStateException("Bean '" + beanName
+                        + "' is annotated with @Route but implements neither InvokableRoute nor ContextualRoute");
+            }
+        }
+    }
+
+    private Class<?> typeOf(String beanName) {
+        Class<?> type = context.getType(beanName, false);
+        if (type == null) {
+            throw new IllegalStateException("Cannot determine the type of workflow bean '" + beanName + "'");
+        }
+        return ClassUtils.getUserClass(type);
     }
 
     public record TaskDescriptor(

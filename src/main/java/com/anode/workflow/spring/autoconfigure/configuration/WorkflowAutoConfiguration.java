@@ -12,7 +12,6 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 
-import com.anode.tool.service.CommonService;
 import com.anode.workflow.WorkflowService;
 import com.anode.workflow.service.EventHandler;
 import com.anode.workflow.service.SlaQueueManager;
@@ -27,6 +26,7 @@ import com.anode.workflow.spring.autoconfigure.storage.MemoryStorageConfiguratio
 import com.anode.workflow.spring.autoconfigure.impl.DefaultWorkflowComponentFactory;
 import com.anode.workflow.spring.autoconfigure.impl.NoOpsEventHandler;
 import com.anode.workflow.spring.autoconfigure.impl.NoOpsSlaQueueManager;
+import com.anode.workflow.storage.WorkflowStore;
 
 /**
  * Spring Boot auto-configuration for the workflow engine.
@@ -86,9 +86,10 @@ public class WorkflowAutoConfiguration {
             ApplicationContext context,
             WorkflowService workflowService) {
         Map<String, Supplier<RuntimeService>> engines = new LinkedHashMap<>();
+        Map<String, WorkflowStore> stores = new LinkedHashMap<>();
         for (WorkflowEnginesProperties.EngineConfig engine : enginesProperties.getEngines()) {
             log.info("Configuring workflow engine '{}' with {} storage", engine.getName(), engine.getStorage().getType());
-            CommonService storage = resolveStorage(context, engine);
+            WorkflowStore storage = resolveStorage(context, engine);
             WorkflowComponantFactory factory = resolveOrDefault(context, WorkflowComponantFactory.class);
             EventHandler eventHandler = resolveOrDefault(context, EventHandler.class);
             SlaQueueManager slaQueueManager =
@@ -97,8 +98,9 @@ public class WorkflowAutoConfiguration {
                     storage, factory, eventHandler, slaQueueManager)) != null) {
                 throw new IllegalStateException("Duplicate workflow engine name: " + engine.getName());
             }
+            stores.put(engine.getName(), storage);
         }
-        return new WorkflowRuntimes(engines);
+        return new WorkflowRuntimes(engines, stores);
     }
 
     private <T> T resolveOrDefault(ApplicationContext ctx, Class<T> type) {
@@ -115,9 +117,9 @@ public class WorkflowAutoConfiguration {
      *
      * @param ctx the application context
      * @param engine the engine configuration
-     * @return the appropriate CommonService implementation
+     * @return the appropriate WorkflowStore implementation
      */
-    private CommonService resolveStorage(
+    private WorkflowStore resolveStorage(
             ApplicationContext ctx,
             WorkflowEnginesProperties.EngineConfig engine
     ) {
@@ -129,15 +131,15 @@ public class WorkflowAutoConfiguration {
         switch (storageType) {
             case JDBC:
                 log.debug("Using JDBC storage");
-                return ctx.getBean("jdbcCommonService", CommonService.class);
+                return ctx.getBean("jdbcCommonService", WorkflowStore.class);
 
             case MEMORY:
                 log.debug("Using in-memory storage");
-                return ctx.getBean("memoryCommonService", CommonService.class);
+                return ctx.getBean("memoryCommonService", WorkflowStore.class);
 
             case FILE:
                 log.debug("Using file-based storage");
-                return ctx.getBean("fileCommonService", CommonService.class);
+                return ctx.getBean("fileCommonService", WorkflowStore.class);
 
             case CUSTOM:
                 String customBeanName = engine.getStorage().getCustomBeanName();
@@ -147,7 +149,7 @@ public class WorkflowAutoConfiguration {
                         + engine.getName());
                 }
                 log.debug("Using custom storage bean: {}", customBeanName);
-                return ctx.getBean(customBeanName, CommonService.class);
+                return ctx.getBean(customBeanName, WorkflowStore.class);
 
             default:
                 throw new IllegalArgumentException(

@@ -3,7 +3,7 @@ package com.anode.workflow.spring.autoconfigure.storage.jdbc;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.anode.tool.service.CommonService;
+import com.anode.workflow.storage.WorkflowStore;
 import com.anode.workflow.entities.steps.InvokableTask;
 import com.anode.workflow.entities.steps.responses.StepResponseType;
 import com.anode.workflow.entities.steps.responses.TaskResponse;
@@ -12,6 +12,8 @@ import com.anode.workflow.entities.workflows.WorkflowInfo;
 import com.anode.workflow.entities.workflows.WorkflowVariable.WorkflowVariableType;
 import com.anode.workflow.service.runtime.RuntimeService;
 import com.anode.workflow.spring.autoconfigure.annotations.Task;
+import com.anode.workflow.spring.autoconfigure.runtime.CaseInfo;
+import com.anode.workflow.spring.autoconfigure.runtime.CaseStatus;
 import com.anode.workflow.spring.autoconfigure.runtime.ContextualTask;
 import com.anode.workflow.spring.autoconfigure.runtime.WorkflowEngine;
 import com.anode.workflow.spring.autoconfigure.storage.JdbcWorkflowStore;
@@ -103,7 +105,7 @@ class JdbcStorageIntegrationTest {
 
     @Autowired WorkflowEngine engine;
     @Autowired JdbcClient jdbc;
-    @Autowired @Qualifier("jdbcCommonService") CommonService storage;
+    @Autowired @Qualifier("jdbcCommonService") WorkflowStore storage;
 
     @Test
     void aPendedCaseIsResumedFromTheDatabase() {
@@ -143,6 +145,19 @@ class JdbcStorageIntegrationTest {
             assertThat(info.isCaseCompleted()).as(id).isTrue();
             assertThat(info.getWorkflowVariables().getString("id")).isEqualTo(id);
         }
+    }
+
+    @Test
+    void aCaseIsCancelledAndInspectedThroughTheDatabase() {
+        engine.startWorkflow("X-1", "durable", List.of("prepare", "perCaseApproval"), Map.<String, Object>of("ticket", "T-1"));
+
+        assertThat(engine.caseInfo("X-1", "durable").orElseThrow().status()).isEqualTo(CaseStatus.PENDING);
+        assertThat(engine.cancelWorkflow("X-1", "durable")).isTrue();
+
+        CaseInfo info = engine.caseInfo("X-1", "durable").orElseThrow();
+        assertThat(info.status()).isEqualTo(CaseStatus.CANCELLED);
+        assertThat(info.variables().getString("ticket")).isEqualTo("T-1");
+        assertThatThrownBy(() -> engine.resumeWorkflow("X-1", "durable", null)).hasMessageContaining("already completed");
     }
 
     @Test

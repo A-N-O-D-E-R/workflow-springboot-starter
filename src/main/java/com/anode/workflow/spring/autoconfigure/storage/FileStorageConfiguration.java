@@ -1,10 +1,10 @@
 package com.anode.workflow.spring.autoconfigure.storage;
 
-import com.anode.tool.service.CommonService;
 import com.anode.workflow.spring.autoconfigure.condition.ConditionalOnStorageType;
 import com.anode.workflow.spring.autoconfigure.properties.StorageProperties.StorageType;
 import com.anode.workflow.spring.autoconfigure.properties.WorkflowEnginesProperties;
 import com.anode.workflow.storage.WorkflowJson;
+import com.anode.workflow.storage.WorkflowStore;
 import java.io.UncheckedIOException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,13 +17,7 @@ import java.io.IOException;
 import java.io.Serializable;
 import java.nio.file.Files;
 import java.nio.file.Paths;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -50,17 +44,17 @@ public class FileStorageConfiguration {
     private static final Logger logger = LoggerFactory.getLogger(FileStorageConfiguration.class);
 
     /**
-     * Creates a file-based CommonService using the configured file path.
+     * Creates a file-based WorkflowStore using the configured file path.
      *
      * <p>The file path is read from the first engine configured with FILE storage type.
      * If no file path is explicitly configured, defaults to "./workflow-data".
      *
      * @param enginesProperties the workflow engines configuration
-     * @return file-based common service implementation
+     * @return file-based store
      */
     @Bean
     @ConditionalOnMissingBean(name = "fileCommonService")
-    public CommonService fileCommonService(WorkflowEnginesProperties enginesProperties) {
+    public WorkflowStore fileCommonService(WorkflowEnginesProperties enginesProperties) {
         // Find the first engine using FILE storage and get its file path
         String filePath = enginesProperties.getEngines().stream()
             .filter(engine -> engine.getStorage().getType() == StorageType.FILE)
@@ -79,15 +73,15 @@ public class FileStorageConfiguration {
             throw new RuntimeException("Failed to create storage directory: " + filePath, e);
         }
 
-        return new FileCommonService(filePath);
+        return new FileWorkflowStore(filePath);
     }
 
     /**
-     * File-based implementation of CommonService using JSON serialization.
+     * File-based implementation of WorkflowStore using JSON serialization.
      *
      * <p>Each entity is stored as a separate JSON file.
      */
-    private static class FileCommonService implements CommonService {
+    private static class FileWorkflowStore implements WorkflowStore {
         private static final int MAX_ID_LENGTH = 200; // Maximum ID length before .json extension
 
         private final String basePath;
@@ -95,7 +89,7 @@ public class FileStorageConfiguration {
         private final Map<String, Long> counters = new ConcurrentHashMap<>();
         private final Map<Serializable, ReentrantLock> fileLocks = new ConcurrentHashMap<>();
 
-        public FileCommonService(String basePath) {
+        public FileWorkflowStore(String basePath) {
             this.basePath = basePath;
 
             // Cache canonical base path to avoid repeated I/O operations on every file access
@@ -187,41 +181,6 @@ public class FileStorageConfiguration {
         }
 
         @Override
-        public void save(Serializable id, Object object) {
-            // Validate ID early (getFile will also validate, but we need to check before locking)
-            if (id == null) {
-                throw new IllegalArgumentException("ID cannot be null");
-            }
-            ReentrantLock lock = getLockForId(id);
-            lock.lock();
-            try {
-                File file = getFile(id);
-                if (!file.exists()) {
-                    write(file, object);
-                }
-            } finally {
-                lock.unlock();
-            }
-        }
-
-        @Override
-        public void update(Serializable id, Object object) {
-            if (id == null) {
-                throw new IllegalArgumentException("ID cannot be null");
-            }
-            ReentrantLock lock = getLockForId(id);
-            lock.lock();
-            try {
-                File file = getFile(id);
-                if (file.exists()) {
-                    write(file, object);
-                }
-            } finally {
-                lock.unlock();
-            }
-        }
-
-        @Override
         public void saveOrUpdate(Serializable id, Object object) {
             if (id == null) {
                 throw new IllegalArgumentException("ID cannot be null");
@@ -236,27 +195,6 @@ public class FileStorageConfiguration {
         }
 
         @Override
-        public void delete(Serializable id) {
-            if (id == null) {
-                throw new IllegalArgumentException("ID cannot be null");
-            }
-            ReentrantLock lock = getLockForId(id);
-            lock.lock();
-            try {
-                File file = getFile(id);
-                if (file.exists()) {
-                    if (!file.delete()) {
-                        throw new RuntimeException("Failed to delete file: " + file.getAbsolutePath());
-                    }
-                }
-            } finally {
-                lock.unlock();
-                // Clean up the lock to prevent memory leak
-                fileLocks.remove(id);
-            }
-        }
-
-        @Override
         public <T> T get(Class<T> objectClass, Serializable id) {
             File file = getFile(id);
             if (!file.exists()) {
@@ -266,89 +204,9 @@ public class FileStorageConfiguration {
         }
 
         @Override
-        public <T> T getLocked(Class<T> objectClass, Serializable id) {
-            // File-based storage doesn't support true locking
-            // This is a simplified implementation
-            return get(objectClass, id);
-        }
-
-        @Override
-        public void saveCollection(Collection objects) {
-            for (Object obj : objects) {
-                save(UUID.randomUUID().toString(), obj);
-            }
-        }
-
-        @Override
-        public void saveOrUpdateCollection(Collection objects) {
-            for (Object obj : objects) {
-                saveOrUpdate(UUID.randomUUID().toString(), obj);
-            }
-        }
-
-        @Override
-        public <T> List<T> getAll(Class<T> type) {
-            File dir = new File(basePath);
-            File[] files = dir.listFiles((d, name) -> name.endsWith(".json"));
-
-            if (files == null) {
-                return Collections.emptyList();
-            }
-
-            List<T> results = new ArrayList<>();
-            for (File file : files) {
-                Object obj = read(file, Object.class);
-                if (type.isInstance(obj)) {
-                    results.add(type.cast(obj));
-                }
-            }
-            return results;
-        }
-
-        @Override
-        public <T> T getUniqueItem(Class<T> type, String uniqueKeyName, String uniqueKeyValue) {
-            return getAll(type).stream()
-                .filter(obj -> matchesUniqueKey(obj, uniqueKeyName, uniqueKeyValue))
-                .findFirst()
-                .orElse(null);
-        }
-
-        /**
-         * Check if an object's field matches the given value using reflection.
-         *
-         * @param obj the object to check
-         * @param fieldName the field name to inspect
-         * @param value the expected value
-         * @return true if the field exists and matches the value, false otherwise
-         */
-        private boolean matchesUniqueKey(Object obj, String fieldName, String value) {
-            try {
-                java.lang.reflect.Field field = obj.getClass().getDeclaredField(fieldName);
-                field.setAccessible(true);
-                Object fieldValue = field.get(obj);
-                return value.equals(fieldValue);
-            } catch (NoSuchFieldException | IllegalAccessException e) {
-                // Field doesn't exist or isn't accessible
-                logger.debug("Failed to access field '{}' on {}: {}",
-                           fieldName, obj.getClass().getSimpleName(), e.getMessage());
-                return false;
-            }
-        }
-
-        @Override
         public long incrCounter(String counterName) {
             // Use ConcurrentHashMap's atomic operations for thread-safe counter increment
             return counters.compute(counterName, (k, v) -> v == null ? 1L : v + 1L);
-        }
-
-        @Override
-        public Map<Serializable, Serializable> makeClone(Object object, com.anode.tool.service.IdFactory idFactory) {
-            throw new UnsupportedOperationException("makeClone not implemented in file storage");
-        }
-
-        @Override
-        public Serializable getMinimalId(Comparator<Serializable> comparator) {
-            throw new UnsupportedOperationException("getMinimalId not implemented in file storage");
         }
 
         private void write(File file, Object object) {

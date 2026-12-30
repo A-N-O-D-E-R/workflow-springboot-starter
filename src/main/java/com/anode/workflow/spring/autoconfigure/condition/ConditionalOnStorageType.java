@@ -20,7 +20,7 @@ import com.anode.workflow.spring.autoconfigure.properties.StorageProperties.Stor
  * <pre>
  * &#64;Bean
  * &#64;ConditionalOnStorageType(StorageType.JDBC)
- * public CommonService jpaCommonService() {
+ * public WorkflowStore jpaCommonService() {
  *     // Only created if at least one engine uses JDBC storage
  * }
  * </pre>

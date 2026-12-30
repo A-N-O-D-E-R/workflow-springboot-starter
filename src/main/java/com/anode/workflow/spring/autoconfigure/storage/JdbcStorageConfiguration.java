@@ -1,10 +1,10 @@
 package com.anode.workflow.spring.autoconfigure.storage;
 
-import com.anode.tool.service.CommonService;
 import com.anode.workflow.spring.autoconfigure.condition.ConditionalOnStorageType;
 import com.anode.workflow.spring.autoconfigure.properties.JdbcStorageProperties;
 import com.anode.workflow.spring.autoconfigure.properties.StorageProperties.StorageType;
 import com.anode.workflow.spring.autoconfigure.properties.WorkflowEnginesProperties;
+import com.anode.workflow.storage.WorkflowStore;
 import javax.sql.DataSource;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
@@ -31,7 +31,7 @@ public class JdbcStorageConfiguration {
     @Bean
     @ConditionalOnMissingBean(name = "jdbcCommonService")
     @ConditionalOnBean(DataSource.class)
-    public CommonService jdbcCommonService(DataSource dataSource, WorkflowEnginesProperties properties) {
+    public WorkflowStore jdbcCommonService(DataSource dataSource, WorkflowEnginesProperties properties) {
         JdbcStorageProperties jdbc = properties.getEngines().stream()
                 .filter(engine -> engine.getStorage().getType() == StorageType.JDBC)
                 .map(engine -> engine.getStorage().getJdbc())

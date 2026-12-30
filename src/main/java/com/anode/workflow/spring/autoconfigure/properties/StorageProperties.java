@@ -15,7 +15,7 @@ public class StorageProperties {
         MEMORY,
         /** One JSON file per key under {@link #filePath}. */
         FILE,
-        /** A {@code CommonService} bean of your own, named by {@link #customBeanName}. */
+        /** A {@code WorkflowStore} bean of your own, named by {@link #customBeanName}. */
         CUSTOM
     }
 

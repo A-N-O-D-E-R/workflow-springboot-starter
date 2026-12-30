@@ -1,6 +1,6 @@
 package com.anode.workflow.spring.autoconfigure.storage;
 
-import com.anode.tool.service.CommonService;
+import com.anode.workflow.storage.WorkflowStore;
 import com.anode.workflow.spring.autoconfigure.properties.StorageProperties.StorageType;
 import com.anode.workflow.spring.autoconfigure.properties.WorkflowEnginesProperties;
 import org.junit.jupiter.api.AfterEach;
@@ -15,7 +15,6 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.*;
 
-import com.anode.workflow.entities.workflows.WorkflowDefinition;
 
 /**
  * Tests for {@link FileStorageConfiguration} including security features.
@@ -25,7 +24,7 @@ class FileStorageTest {
     @TempDir
     Path tempDir;
 
-    private CommonService fileStorage;
+    private WorkflowStore fileStorage;
     private String basePath;
 
     @BeforeEach
@@ -67,7 +66,7 @@ class FileStorageTest {
         String entity = text("test-id", "test-value");
 
         // When
-        fileStorage.save("test-id", entity);
+        fileStorage.saveOrUpdate("test-id", entity);
         String retrieved = fileStorage.get(String.class, "test-id");
 
         // Then
@@ -83,7 +82,7 @@ class FileStorageTest {
         Serializable maliciousId = "../../../etc/passwd";
 
         // When - should sanitize the ID
-        fileStorage.save(maliciousId, entity);
+        fileStorage.saveOrUpdate(maliciousId, entity);
 
         // Then - file should be created in base directory with sanitized name
         // ../../../etc/passwd becomes ______etc_passwd
@@ -103,7 +102,7 @@ class FileStorageTest {
         Serializable maliciousId = "subdir/file";
 
         // When
-        fileStorage.save(maliciousId, entity);
+        fileStorage.saveOrUpdate(maliciousId, entity);
 
         // Then - slashes should be replaced
         File expectedFile = new File(basePath, "subdir_file.json");
@@ -121,7 +120,7 @@ class FileStorageTest {
         Serializable maliciousId = "subdir\\file";
 
         // When
-        fileStorage.save(maliciousId, entity);
+        fileStorage.saveOrUpdate(maliciousId, entity);
 
         // Then - backslashes should be replaced
         File expectedFile = new File(basePath, "subdir_file.json");
@@ -135,7 +134,7 @@ class FileStorageTest {
         Serializable maliciousId = "file\u0000.txt";
 
         // When
-        fileStorage.save(maliciousId, entity);
+        fileStorage.saveOrUpdate(maliciousId, entity);
 
         // Then - null bytes should be replaced
         File expectedFile = new File(basePath, "file_.txt.json");
@@ -149,7 +148,7 @@ class FileStorageTest {
         Serializable maliciousId = "../../../elements";
 
         // When
-        fileStorage.save(maliciousId, entity);
+        fileStorage.saveOrUpdate(maliciousId, entity);
 
         // Then - all dangerous patterns should be replaced
         // ../../.. becomes _____
@@ -159,25 +158,12 @@ class FileStorageTest {
     }
 
     @Test
-    void shouldDeleteFile() {
-        // Given
-        fileStorage.save("test-id", text("test-id", "value"));
-
-        // When
-        fileStorage.delete("test-id");
-
-        // Then
-        String retrieved = fileStorage.get(String.class, "test-id");
-        assertThat(retrieved).isNull();
-    }
-
-    @Test
     void shouldUpdateExistingFile() {
         // Given
-        fileStorage.save("test-id", text("test-id", "original"));
+        fileStorage.saveOrUpdate("test-id", text("test-id", "original"));
 
         // When
-        fileStorage.update("test-id", text("test-id", "updated"));
+        fileStorage.saveOrUpdate("test-id", text("test-id", "updated"));
 
         // Then
         String retrieved = fileStorage.get(String.class, "test-id");
@@ -207,39 +193,13 @@ class FileStorageTest {
     }
 
     @Test
-    void shouldGetAllObjectsOfType() {
-        // Given
-        fileStorage.save("id1", text("id1", "value1"));
-        fileStorage.save("id2", text("id2", "value2"));
-        fileStorage.save("id3", definition("other-kind"));
-
-        // When
-        List<String> entities = fileStorage.getAll(String.class);
-
-        // Then
-        assertThat(entities).hasSize(2);
-        assertThat(entities).extracting(FileStorageTest::id).containsExactlyInAnyOrder("id1", "id2");
-    }
-
-    @Test
-    void shouldGetUniqueItemByField() {
-        fileStorage.save("journey_1", definition("order"));
-        fileStorage.save("journey_2", definition("refund"));
-
-        WorkflowDefinition found = fileStorage.getUniqueItem(WorkflowDefinition.class, "name", "refund");
-
-        assertThat(found).isNotNull();
-        assertThat(found.getName()).isEqualTo("refund");
-    }
-
-    @Test
     void shouldHandleNormalIdsCorrectly() {
         // Given - normal alphanumeric IDs
         String[] normalIds = {"test123", "user-456", "workflow_789", "CamelCaseId"};
 
         for (String id : normalIds) {
             // When
-            fileStorage.save(id, text(id, "value"));
+            fileStorage.saveOrUpdate(id, text(id, "value"));
 
             // Then
             String retrieved = fileStorage.get(String.class, id);
@@ -254,7 +214,7 @@ class FileStorageTest {
         String entity = text("", "value");
 
         // When/Then
-        assertThatThrownBy(() -> fileStorage.save("", entity))
+        assertThatThrownBy(() -> fileStorage.saveOrUpdate("", entity))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("ID cannot be null or empty");
     }
@@ -265,7 +225,7 @@ class FileStorageTest {
         String entity = text("test", "value");
 
         // When/Then - More precise error message after concurrency fix
-        assertThatThrownBy(() -> fileStorage.save(null, entity))
+        assertThatThrownBy(() -> fileStorage.saveOrUpdate(null, entity))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("ID cannot be null");
     }
@@ -277,7 +237,7 @@ class FileStorageTest {
         String entity = text("test", "value");
 
         // When/Then
-        assertThatThrownBy(() -> fileStorage.save(veryLongId, entity))
+        assertThatThrownBy(() -> fileStorage.saveOrUpdate(veryLongId, entity))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("ID too long");
     }
@@ -289,7 +249,7 @@ class FileStorageTest {
         String entity = text("test", "value");
 
         // When
-        fileStorage.save(maxLengthId, entity);
+        fileStorage.saveOrUpdate(maxLengthId, entity);
 
         // Then - should succeed
         String retrieved = fileStorage.get(String.class, maxLengthId);
@@ -303,7 +263,7 @@ class FileStorageTest {
         String entity = text("test", "value");
 
         // When/Then
-        assertThatThrownBy(() -> fileStorage.save(allDangerousId, entity))
+        assertThatThrownBy(() -> fileStorage.saveOrUpdate(allDangerousId, entity))
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("ID becomes empty after sanitization");
     }
@@ -320,11 +280,5 @@ class FileStorageTest {
 
     private static String value(String text) {
         return text.substring(text.indexOf('=') + 1);
-    }
-
-    private static WorkflowDefinition definition(String name) {
-        WorkflowDefinition definition = new WorkflowDefinition();
-        definition.setName(name);
-        return definition;
     }
 }

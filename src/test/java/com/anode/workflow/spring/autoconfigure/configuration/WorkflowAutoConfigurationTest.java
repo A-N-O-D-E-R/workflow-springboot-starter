@@ -1,6 +1,6 @@
 package com.anode.workflow.spring.autoconfigure.configuration;
 
-import com.anode.tool.service.CommonService;
+import com.anode.workflow.storage.WorkflowStore;
 import com.anode.workflow.WorkflowService;
 import com.anode.workflow.service.runtime.RuntimeService;
 import com.anode.workflow.spring.autoconfigure.runtime.WorkflowRuntimes;
@@ -81,7 +81,7 @@ class WorkflowAutoConfigurationTest {
             )
             .run(context -> {
                 assertThat(context).hasBean("memoryCommonService");
-                CommonService storage = context.getBean("memoryCommonService", CommonService.class);
+                WorkflowStore storage = context.getBean("memoryCommonService", WorkflowStore.class);
                 assertThat(storage).isNotNull();
             });
     }

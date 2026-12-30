@@ -1,14 +1,20 @@
 package com.anode.workflow.spring.autoconfigure.impl;
 
+import java.util.List;
+import java.util.function.Supplier;
+
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.stereotype.Service;
 
 import com.anode.workflow.spring.autoconfigure.runtime.ContextualRoute;
 import com.anode.workflow.spring.autoconfigure.runtime.ContextualTask;
+import com.anode.workflow.spring.autoconfigure.runtime.StepInterceptor;
 
 import com.anode.workflow.entities.steps.InvokableRoute;
 import com.anode.workflow.entities.steps.InvokableTask;
 import com.anode.workflow.entities.steps.Step.StepType;
+import com.anode.workflow.entities.steps.responses.RouteResponse;
+import com.anode.workflow.entities.steps.responses.TaskResponse;
 import com.anode.workflow.entities.workflows.WorkflowContext;
 import com.anode.workflow.service.WorkflowComponantFactory;
 
@@ -26,6 +32,8 @@ import com.anode.workflow.service.WorkflowComponantFactory;
  *   <li><b>S_ROUTE/P_ROUTE:</b> Returns InvokableRoute implementations</li>
  * </ul>
  *
+ * <p>Every {@link StepInterceptor} bean runs around each task and route, in {@code @Order} order.
+ *
  * @see WorkflowComponantFactory
  * @see InvokableTask
  * @see InvokableRoute
@@ -34,6 +42,7 @@ import com.anode.workflow.service.WorkflowComponantFactory;
 public class DefaultWorkflowComponentFactory implements WorkflowComponantFactory {
 
     private final ListableBeanFactory beans;
+    private volatile List<StepInterceptor> interceptors;
 
     /** @param beans where task and route beans are looked up, by the component name of the step */
     public DefaultWorkflowComponentFactory(ListableBeanFactory beans) {
@@ -74,21 +83,49 @@ public class DefaultWorkflowComponentFactory implements WorkflowComponantFactory
     }
 
     private InvokableTask task(String beanName, WorkflowContext ctx) {
-        return switch (bean(beanName, "task")) {
-            case ContextualTask task -> () -> task.execute(ctx);
-            case InvokableTask task -> task;
+        InvokableTask task = switch (bean(beanName, "task")) {
+            case ContextualTask contextual -> () -> contextual.execute(ctx);
+            case InvokableTask invokable -> invokable;
             case Object other -> throw new IllegalStateException(
                     "Bean '" + beanName + "' is neither an InvokableTask nor a ContextualTask");
         };
+        List<StepInterceptor> chain = interceptors();
+        return chain.isEmpty() ? task : () -> aroundTask(chain, 0, ctx, beanName, task::executeStep);
     }
 
     private InvokableRoute route(String beanName, WorkflowContext ctx) {
-        return switch (bean(beanName, "route")) {
-            case ContextualRoute route -> () -> route.execute(ctx);
-            case InvokableRoute route -> route;
+        InvokableRoute route = switch (bean(beanName, "route")) {
+            case ContextualRoute contextual -> () -> contextual.execute(ctx);
+            case InvokableRoute invokable -> invokable;
             case Object other -> throw new IllegalStateException(
                     "Bean '" + beanName + "' is neither an InvokableRoute nor a ContextualRoute");
         };
+        List<StepInterceptor> chain = interceptors();
+        return chain.isEmpty() ? route : () -> aroundRoute(chain, 0, ctx, beanName, route::executeRoute);
+    }
+
+    private static TaskResponse aroundTask(
+            List<StepInterceptor> chain, int i, WorkflowContext ctx, String beanName, Supplier<TaskResponse> step) {
+        return i == chain.size()
+                ? step.get()
+                : chain.get(i).aroundTask(ctx, beanName, () -> aroundTask(chain, i + 1, ctx, beanName, step));
+    }
+
+    private static RouteResponse aroundRoute(
+            List<StepInterceptor> chain, int i, WorkflowContext ctx, String beanName, Supplier<RouteResponse> step) {
+        return i == chain.size()
+                ? step.get()
+                : chain.get(i).aroundRoute(ctx, beanName, () -> aroundRoute(chain, i + 1, ctx, beanName, step));
+    }
+
+    /** Resolved on first use: interceptors may depend on beans created after this factory. */
+    private List<StepInterceptor> interceptors() {
+        List<StepInterceptor> chain = interceptors;
+        if (chain == null) {
+            chain = beans.getBeanProvider(StepInterceptor.class).orderedStream().toList();
+            interceptors = chain;
+        }
+        return chain;
     }
 
     private Object bean(String beanName, String kind) {

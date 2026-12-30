@@ -116,4 +116,34 @@ class DefaultWorkflowComponentFactoryTest {
         assertThatThrownBy(() -> factory.getObject(context(StepType.TASK, " ", "C-1")))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void interceptorsRunAroundTasksAndRoutesInOrder() {
+        List<String> calls = new java.util.ArrayList<>();
+        beans.addBean("outer", new com.anode.workflow.spring.autoconfigure.runtime.StepInterceptor() {
+            @Override
+            public TaskResponse aroundTask(WorkflowContext ctx, String component, java.util.function.Supplier<TaskResponse> next) {
+                calls.add("outer>" + component);
+                TaskResponse response = next.get();
+                calls.add("outer<" + component);
+                return response;
+            }
+
+            @Override
+            public RouteResponse aroundRoute(WorkflowContext ctx, String component, java.util.function.Supplier<RouteResponse> next) {
+                calls.add("route>" + component);
+                return next.get();
+            }
+        });
+        beans.addBean("review", (ContextualTask) ctx -> {
+            calls.add("task");
+            return PROCEED;
+        });
+        beans.addBean("decide", (InvokableRoute) () -> new RouteResponse(StepResponseType.OK_PROCEED, List.of("yes"), ""));
+
+        ((InvokableTask) factory.getObject(context(StepType.TASK, "review", "C-1"))).executeStep();
+        ((InvokableRoute) factory.getObject(context(StepType.S_ROUTE, "decide", "C-1"))).executeRoute();
+
+        assertThat(calls).containsExactly("outer>review", "task", "outer<review", "route>decide");
+    }
 }

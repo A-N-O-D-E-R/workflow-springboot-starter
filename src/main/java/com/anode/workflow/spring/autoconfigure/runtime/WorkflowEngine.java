@@ -2,10 +2,13 @@ package com.anode.workflow.spring.autoconfigure.runtime;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationContext;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import com.anode.workflow.entities.steps.Branch;
 import com.anode.workflow.entities.steps.InvokableRoute;
@@ -16,8 +19,13 @@ import com.anode.workflow.entities.steps.Step.StepType;
 import com.anode.workflow.entities.steps.Task;
 import com.anode.workflow.entities.workflows.WorkflowContext;
 import com.anode.workflow.entities.workflows.WorkflowDefinition;
-import com.anode.workflow.entities.workflows.WorkflowVariables;
+import com.anode.workflow.entities.workflows.WorkflowInfo;
+import com.anode.workflow.entities.workflows.WorkflowVariable;
 import com.anode.workflow.entities.workflows.WorkflowVariable.WorkflowVariableType;
+import com.anode.workflow.entities.workflows.WorkflowVariables;
+import com.anode.workflow.entities.workflows.paths.ExecPath;
+import com.anode.workflow.mapper.AbstractMapper;
+import com.anode.workflow.mapper.WorkflowDefinitionMapper;
 import com.anode.workflow.service.runtime.RuntimeService;
 import com.anode.workflow.spring.autoconfigure.model.WorkflowNode;
 import com.anode.workflow.spring.autoconfigure.scanner.TaskScanner;
@@ -62,6 +70,9 @@ import com.anode.workflow.spring.autoconfigure.scanner.TaskScanner.TaskDescripto
 public class WorkflowEngine {
     protected static final String START_STEP = "start";
     protected static final String END_STEP = "end";
+
+    /** Process variable set on a case by {@link #cancelWorkflow}. */
+    public static final String CANCELLED_VARIABLE = "workflow_cancelled";
 
     private static final Logger logger = LoggerFactory.getLogger(WorkflowEngine.class);
 
@@ -170,6 +181,76 @@ public class WorkflowEngine {
             WorkflowVariables variables) {
         validateCaseId(caseId);
         return runtimes.runtime(engineName).reopenCase(caseId, ticket, pendBeforeResume, pendWorkBasket, variables);
+    }
+
+    /** The persisted state of a case of the default engine, empty when there is no such case. */
+    public Optional<CaseInfo> caseInfo(String caseId) {
+        return caseInfo(caseId, runtimes.defaultEngine());
+    }
+
+    /** The persisted state of a case of the named engine, empty when there is no such case. */
+    public Optional<CaseInfo> caseInfo(String caseId, String engineName) {
+        validateCaseId(caseId);
+        WorkflowInfo info = workflowInfo(caseId, engineName);
+        if (info == null) {
+            return Optional.empty();
+        }
+        WorkflowVariables vars = info.getWorkflowVariables();
+        if (info.isCaseCompleted()) {
+            boolean cancelled = Boolean.TRUE.equals(vars.getBoolean(CANCELLED_VARIABLE));
+            return Optional.of(new CaseInfo(
+                    caseId, cancelled ? CaseStatus.CANCELLED : CaseStatus.COMPLETED, null, null, null, vars));
+        }
+        String workBasket = info.getPendWorkBasket();
+        if (workBasket == null || workBasket.isBlank()) {
+            return Optional.of(new CaseInfo(caseId, CaseStatus.RUNNING, null, null, null, vars));
+        }
+        ExecPath path = info.getPendExecPath() == null ? null : info.getExecPath(info.getPendExecPath());
+        String step = path == null ? null : path.getStep();
+        String error = path == null || path.getPendError() == null ? null : path.getPendError().getErrorMessage();
+        if (error != null && error.isBlank()) {
+            error = null;
+        }
+        return Optional.of(new CaseInfo(caseId, CaseStatus.ofWorkBasket(workBasket), workBasket, step, error, vars));
+    }
+
+    /** Cancels a case of the default engine; see {@link #cancelWorkflow(String, String)}. */
+    public boolean cancelWorkflow(String caseId) {
+        return cancelWorkflow(caseId, runtimes.defaultEngine());
+    }
+
+    /**
+     * Cancels a case of the named engine: it is marked completed (with the process variable
+     * {@value #CANCELLED_VARIABLE} set), so it can no longer be resumed; {@link #caseInfo} reports
+     * it {@link CaseStatus#CANCELLED}. Like a resume, it must not run concurrently with another
+     * operation on the same case.
+     *
+     * @return {@code false} when the case had already completed or been cancelled
+     * @throws IllegalArgumentException when there is no such case
+     */
+    public boolean cancelWorkflow(String caseId, String engineName) {
+        validateCaseId(caseId);
+        WorkflowInfo info = workflowInfo(caseId, engineName);
+        if (info == null) {
+            throw new IllegalArgumentException("No case " + caseId + " on engine " + engineName);
+        }
+        if (info.isCaseCompleted()) {
+            return false;
+        }
+        info.setWorkflowVariable(new WorkflowVariable(CANCELLED_VARIABLE, WorkflowVariableType.BOOLEAN, true));
+        info.clearPendWorkBaskets();
+        info.setCaseCompleted();
+        runtimes.store(engineName).saveOrUpdate(workflowInfoKey(caseId), info);
+        logger.debug("Cancelled case {} on engine {}", caseId, engineName);
+        return true;
+    }
+
+    private WorkflowInfo workflowInfo(String caseId, String engineName) {
+        return runtimes.store(engineName).get(WorkflowInfo.class, workflowInfoKey(caseId));
+    }
+
+    private static String workflowInfoKey(String caseId) {
+        return RuntimeService.WORKFLOW_INFO + RuntimeService.SEP + caseId;
     }
 
     /** Whether a case with this id exists on the named engine. */
@@ -397,19 +478,17 @@ public class WorkflowEngine {
      */
     private void validateRouteComponent(String componentName, String nodeName, int index) {
         if (applicationContext != null) {
-            try {
-                // Try to get the bean as InvokableRoute
-                InvokableRoute route = applicationContext.getBean(componentName, InvokableRoute.class);
-                if (route == null) {
-                    throw new IllegalArgumentException(
-                        String.format("Route node '%s' at index %d references component '%s' which is not an InvokableRoute bean",
-                                      nodeName, index, componentName));
-                }
-            } catch (org.springframework.beans.factory.NoSuchBeanDefinitionException e) {
+            if (!applicationContext.containsBean(componentName)) {
                 throw new IllegalArgumentException(
-                    String.format("Route node '%s' at index %d references component '%s' which is not registered as an InvokableRoute bean. " +
+                    String.format("Route node '%s' at index %d references component '%s' which is not a registered bean. " +
                                   "Make sure the route bean exists in the application context.",
-                                  nodeName, index, componentName), e);
+                                  nodeName, index, componentName));
+            }
+            Object bean = applicationContext.getBean(componentName);
+            if (!(bean instanceof InvokableRoute) && !(bean instanceof ContextualRoute)) {
+                throw new IllegalArgumentException(
+                    String.format("Route node '%s' at index %d references component '%s' which is neither an InvokableRoute nor a ContextualRoute",
+                                  nodeName, index, componentName));
             }
         } else {
             // Fallback: validate as task (for backward compatibility or when ApplicationContext is not set)
@@ -458,35 +537,38 @@ public class WorkflowEngine {
         }
     }
 
-    /**
-     * Convert user-provided variables into WorkflowVariables.
-     */
     private WorkflowVariables convertVariables(Map<String, Object> map) {
-        WorkflowVariables vars = new WorkflowVariables();
-        if (map == null) return vars;
-
-        map.forEach((key, val) -> vars.setValue(key, typeOf(val), val));
-        return vars;
+        return Variables.of(map);
     }
 
-    /** The most specific variable type for a value, so it persists as readable text when possible. */
-    static WorkflowVariableType typeOf(Object value) {
-        return switch (value) {
-            case String s -> WorkflowVariableType.STRING;
-            case Boolean b -> WorkflowVariableType.BOOLEAN;
-            case Integer i -> WorkflowVariableType.INTEGER;
-            case Long l -> WorkflowVariableType.LONG;
-            case List<?> list when !list.isEmpty() && list.stream().allMatch(String.class::isInstance) ->
-                    WorkflowVariableType.LIST_OF_STRING;
-            case List<?> list when !list.isEmpty() && list.stream().allMatch(Boolean.class::isInstance) ->
-                    WorkflowVariableType.LIST_OF_BOOLEAN;
-            case List<?> list when !list.isEmpty() && list.stream().allMatch(Integer.class::isInstance) ->
-                    WorkflowVariableType.LIST_OF_INTEGER;
-            case List<?> list when !list.isEmpty() && list.stream().allMatch(Long.class::isInstance) ->
-                    WorkflowVariableType.LIST_OF_LONG;
-            case List<?> list -> WorkflowVariableType.LIST_OF_OBJECT;
-            case null, default -> WorkflowVariableType.OBJECT;
-        };
+    /**
+     * Parses a journey JSON document into a definition. Accepts the document either wrapped
+     * ({@code {"journey": {...}}}) or as the bare journey object.
+     *
+     * @throws IllegalArgumentException if the JSON is blank or invalid
+     */
+    public static WorkflowDefinition parseDefinition(String journeyJson) {
+        if (journeyJson == null || journeyJson.isBlank()) {
+            throw new IllegalArgumentException("Journey JSON cannot be null or blank");
+        }
+        JsonNode node;
+        try {
+            node = AbstractMapper.parse(journeyJson);
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("Invalid journey JSON: " + e.getMessage(), e);
+        }
+        if (!node.isObject()) {
+            throw new IllegalArgumentException("Journey JSON must be an object");
+        }
+        if (!node.has("journey")) {
+            node = JsonNodeFactory.instance.objectNode().set("journey", node);
+        }
+        return WorkflowDefinitionMapper.toEntity(node);
+    }
+
+    /** Where the case of {@code context} stands: completed, pending or failed (error work basket). */
+    public CaseStatus statusOf(WorkflowContext context) {
+        return CaseStatus.of(context);
     }
 
     /**
