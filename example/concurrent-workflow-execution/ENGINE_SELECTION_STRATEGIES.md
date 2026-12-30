@@ -155,14 +155,14 @@ All requests from "USER-7" → always route to engine-0
 Edit `application.yml` to configure the strategy:
 
 ```yaml
-workflow:
+processing:
   engine-selection:
     # Select the strategy to use
     strategy: ROUND_ROBIN  # Change to: PRIORITY_BASED, HASH_BASED, TYPE_BASED, RANDOM, USER_AFFINITY
-
-    # Define available engines (must match engine configurations)
-    available-engines: processing-engine-0,processing-engine-1,processing-engine-2,processing-engine-3
 ```
+
+The available engines are all the engines declared under `workflow.engines` (read from
+`WorkflowRuntimes.names()`); strategies are matched by `getStrategyName()`, case-insensitively.
 
 ### Programmatic Selection
 
@@ -271,7 +271,7 @@ public class MyCustomStrategy implements EngineSelectionStrategy {
 
 2. Update `application.yml`:
 ```yaml
-workflow:
+processing:
   engine-selection:
     strategy: MY_CUSTOM
 ```

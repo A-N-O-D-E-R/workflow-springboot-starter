@@ -1,43 +1,26 @@
 package com.anode.workflow.example.concurrent.task;
 
-import com.anode.workflow.entities.steps.InvokableTask;
-import com.anode.workflow.entities.steps.responses.StepResponseType;
 import com.anode.workflow.entities.steps.responses.TaskResponse;
+import com.anode.workflow.entities.workflows.WorkflowContext;
 import com.anode.workflow.spring.autoconfigure.annotations.Task;
-import com.anode.workflow.example.concurrent.model.DataProcessingRequest;
-import lombok.AllArgsConstructor;
+import com.anode.workflow.spring.autoconfigure.runtime.ContextualTask;
+import com.anode.workflow.spring.autoconfigure.runtime.StepResponses;
 import lombok.extern.slf4j.Slf4j;
 
-@Slf4j
-@Task("validaterequesttask")
-@AllArgsConstructor
-public class ValidateRequestTask implements InvokableTask {
+import static com.anode.workflow.example.concurrent.task.RequestVariables.*;
 
-    private final Object context;
+@Slf4j
+@Task("validateRequestTask")
+public class ValidateRequestTask implements ContextualTask {
 
     @Override
-    public TaskResponse executeStep() {
-        if (context instanceof DataProcessingRequest request) {
-            log.info("[{}] Validating request - Type: {}, Items: {}",
-                request.getRequestId(), request.getType(), request.getDataItems().size());
-
-            // Simulate validation time
-            simulateProcessing(100);
-
-            if (request.getDataItems().isEmpty()) {
-                return new TaskResponse(StepResponseType.ERROR_PEND, "noData", ".");
-            }
-
-            return new TaskResponse(StepResponseType.OK_PROCEED, null, ".");
+    public TaskResponse execute(WorkflowContext ctx) {
+        int items = dataItems(ctx).size();
+        log.info("[{}] Validating request - Type: {}, Items: {}", ctx.getCaseId(), string(ctx, TYPE), items);
+        sleep(100); // simulate validation time
+        if (items == 0) {
+            return StepResponses.error("No data items");
         }
-        return new TaskResponse(StepResponseType.ERROR_PEND, "Invalid context", ".");
-    }
-
-    private void simulateProcessing(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        return StepResponses.proceed();
     }
 }

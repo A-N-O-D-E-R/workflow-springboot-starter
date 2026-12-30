@@ -1,35 +1,34 @@
 package com.anode.workflow.example.complex.task;
 
-import com.anode.workflow.entities.steps.InvokableTask;
-import com.anode.workflow.entities.steps.responses.StepResponseType;
 import com.anode.workflow.entities.steps.responses.TaskResponse;
+import com.anode.workflow.entities.workflows.WorkflowContext;
 import com.anode.workflow.spring.autoconfigure.annotations.Task;
-import com.anode.workflow.example.complex.model.OrderRequest;
-import lombok.AllArgsConstructor;
+import com.anode.workflow.spring.autoconfigure.runtime.ContextualTask;
+import com.anode.workflow.spring.autoconfigure.runtime.StepResponses;
 import lombok.extern.slf4j.Slf4j;
 
-@Slf4j
-@Task("checkinventorytask")
-@AllArgsConstructor
-public class CheckInventoryTask implements InvokableTask {
+import static com.anode.workflow.example.complex.task.OrderVariables.*;
 
-    private final Object context;
+/**
+ * Checks stock. When an item is out of stock the case pends in the {@code backorder} work basket;
+ * resuming it (after a restock, variable {@code restocked=true}) runs this check again.
+ */
+@Slf4j
+@Task("checkInventoryTask")
+public class CheckInventoryTask implements ContextualTask {
+
+    public static final String BACKORDER = "backorder";
 
     @Override
-    public TaskResponse executeStep() {
+    public TaskResponse execute(WorkflowContext ctx) {
         log.info("==> Executing CheckInventoryTask");
-
-        if (context instanceof OrderRequest order) {
-            boolean allInStock = order.getItems().stream()
-                .allMatch(OrderRequest.OrderItem::isInStock);
-
-            if (!allInStock) {
-                log.warn("Some items out of stock");
-            } else {
-                log.info("All items in stock");
-            }
+        boolean allInStock = flag(ctx, RESTOCKED)
+                || items(ctx).stream().allMatch(item -> Boolean.TRUE.equals(item.get("inStock")));
+        if (!allInStock) {
+            log.warn("Some items out of stock: order {} waits in work basket '{}'", ctx.getCaseId(), BACKORDER);
+            return StepResponses.pendAndRetry(BACKORDER);
         }
-
-        return new TaskResponse(StepResponseType.OK_PROCEED, null, ".");
+        log.info("All items in stock");
+        return StepResponses.proceed();
     }
 }

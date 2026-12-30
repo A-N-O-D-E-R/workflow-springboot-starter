@@ -125,6 +125,25 @@ public class ProcessingController {
     }
 
     /**
+     * The persisted state of a request's case.
+     */
+    @GetMapping("/requests/{requestId}")
+    public ResponseEntity<Map<String, Object>> getRequest(@PathVariable String requestId) {
+        return workflowService.caseInfo(requestId)
+            .map(info -> {
+                Map<String, Object> body = new java.util.LinkedHashMap<>();
+                body.put("requestId", info.caseId());
+                body.put("status", info.status());
+                body.put("workBasket", info.workBasket());
+                body.put("error", info.error());
+                body.put("processedCount", info.variables().getObject("processedCount"));
+                body.put("resultId", info.variables().getObject("resultId"));
+                return ResponseEntity.ok(body);
+            })
+            .orElse(ResponseEntity.notFound().build());
+    }
+
+    /**
      * Get current workflow statistics.
      */
     @GetMapping("/stats")
@@ -161,6 +180,9 @@ public class ProcessingController {
      */
     @PostMapping("/stress-test")
     public ResponseEntity<Map<String, Object>> stressTest(@RequestParam("count") Integer count) {
+        if (count == null || count < 1) {
+            return ResponseEntity.badRequest().body(Map.of("error", "count must be >= 1"));
+        }
         List<DataProcessingRequest> requests = generateRequests(count);
 
         long startTime = System.currentTimeMillis();
@@ -175,7 +197,7 @@ public class ProcessingController {
             "duration", duration + "ms",
             "averagePerRequest", (duration / count) + "ms",
             "stats", stats,
-            "throughput", String.format("%.2f requests/second", (count * 1000.0 / duration))
+            "throughput", String.format("%.2f requests/second", (count * 1000.0 / Math.max(1, duration)))
         ));
     }
 
@@ -189,7 +211,7 @@ public class ProcessingController {
             request.setUserId("USER-" + (i % 10));  // Simulate 10 users
             request.setType(types[i % types.length]);
             request.setDataItems(List.of("item1", "item2", "item3"));
-            request.setPriority(i % 3);
+            request.setPriority(i % 10);
             request.setSubmittedAt(System.currentTimeMillis());
 
             requests.add(request);

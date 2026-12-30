@@ -1,45 +1,37 @@
 package com.anode.workflow.example.task;
 
-import com.anode.workflow.entities.steps.InvokableTask;
 import com.anode.workflow.entities.steps.responses.TaskResponse;
-import com.anode.workflow.entities.steps.responses.StepResponseType;
-import com.anode.workflow.example.model.Order;
+import com.anode.workflow.entities.workflows.WorkflowContext;
 import com.anode.workflow.spring.autoconfigure.annotations.Task;
-import lombok.AllArgsConstructor;
+import com.anode.workflow.spring.autoconfigure.runtime.ContextualTask;
+import com.anode.workflow.spring.autoconfigure.runtime.StepResponses;
+import com.anode.workflow.spring.autoconfigure.runtime.Variables;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.stereotype.Component;
 
 /**
- * Example workflow task that validates an order.
+ * Validates an order: its amount (process variable {@code amountCents}) must be positive.
  *
- * Automatically registered with the workflow engine via @Task annotation.
+ * <p>A singleton bean shared by every case: all inputs come from the process variables and the
+ * outcome is written back as the {@code status} variable.
  */
-@Task("validateOrderTask") // Auto-discovered by TaskScanner
-@AllArgsConstructor
-public class ValidateOrderTask implements InvokableTask {
+@Task("validateOrderTask")
+public class ValidateOrderTask implements ContextualTask {
 
     private static final Logger logger = LoggerFactory.getLogger(ValidateOrderTask.class);
 
-    private Object context;
-
     @Override
-    public TaskResponse executeStep() {
-        if (context instanceof Order) {
-            Order order = (Order) context;
-            logger.info("Validating order: {}", order.getOrderId());
+    public TaskResponse execute(WorkflowContext context) {
+        Long amountCents = (Long) Variables.get(context, "amountCents");
+        logger.info("Validating order: {}", context.getCaseId());
 
-            // Simple validation logic
-            if (order.getAmount() != null && order.getAmount() > 0) {
-                order.setStatus("VALIDATED");
-                logger.info("Order {} validated successfully", order.getOrderId());
-                return new TaskResponse(StepResponseType.OK_PROCEED, null,  ".");
-            } else {
-                order.setStatus("INVALID");
-                logger.warn("Order {} validation failed", order.getOrderId());
-                return new TaskResponse(StepResponseType.ERROR_PEND, null,  ".");
-            }
+        if (amountCents != null && amountCents > 0) {
+            Variables.set(context, "status", "VALIDATED");
+            logger.info("Order {} validated successfully", context.getCaseId());
+            return StepResponses.proceed();
         }
-        return new TaskResponse(StepResponseType.OK_PROCEED, null,  ".");
+        Variables.set(context, "status", "INVALID");
+        logger.warn("Order {} validation failed", context.getCaseId());
+        return StepResponses.error("Order amount must be positive");
     }
 }

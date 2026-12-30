@@ -5,21 +5,13 @@ spring:
   application:
     name: complex-ecommerce-workflow
 
-# Workflow Configuration
 workflow:
+  runtime:
+    threads: 0                  # sequential routes only: run steps on the calling thread
   engines:
     - name: ecommerce-engine
       storage:
-        type: MEMORY
-      sla:
-        enabled: false
-      event:
-        enabled: true
-      factory:
-        enabled: true
-
-  # Scan for @Task annotations in our example package
-  scan-base-package: com.anode.workflow.example.complex
+        type: memory
 
 logging:
   level:

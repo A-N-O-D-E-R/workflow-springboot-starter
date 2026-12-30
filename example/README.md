@@ -11,9 +11,9 @@ This directory contains comprehensive examples demonstrating different aspects o
 A straightforward example demonstrating basic workflow concepts with order validation and payment processing.
 
 **Key Features:**
-- Basic task execution
-- Simple sequential workflow
-- REST API integration
+- `@Task` beans implementing `ContextualTask`
+- `WorkflowEngine.startWorkflow` with a list of bean names
+- Failed step and `caseInfo`
 - In-memory storage
 
 [View Simple Example →](./exemple_simple_process_payement)
@@ -24,7 +24,7 @@ A straightforward example demonstrating basic workflow concepts with order valid
 **Difficulty:** ⭐⭐⭐ Advanced
 **Best For:** Learning complex workflows, conditional logic
 
-A sophisticated e-commerce order processing system with 10+ tasks, conditional routing, and complex business logic.
+An e-commerce order processing system with 10 tasks, a conditional route, pend/resume and failure paths.
 
 **Key Features:**
 - ✅ **10+ Sequential Tasks** - Complete order processing pipeline
@@ -32,10 +32,12 @@ A sophisticated e-commerce order processing system with 10+ tasks, conditional r
 - ✅ **Complex Business Logic** - Discounts, shipping, inventory management
 - ✅ **Variable Passing** - Data flow between tasks
 - ✅ **Error Handling** - Validation and failure scenarios
+- ✅ **Pend and Resume** - Out-of-stock orders wait in a work basket until restocked
 
 **Workflow Steps:**
 ```
-ValidateOrder → CustomerTypeRoute → ApplyDiscount → CheckInventory
+ValidateOrder → CustomerTypeRoute ─discounted→ ApplyDiscount ─┐
+                                  └standard──────────────────┴→ CheckInventory
 → ReserveInventory → CalculateShipping → ProcessPayment
 → UpdateInventory → NotifyWarehouse → ArrangeShipping
 → SendConfirmation
@@ -58,21 +60,15 @@ curl -X POST http://localhost:8080/api/orders/sample/vip
 **Difficulty:** ⭐⭐⭐⭐ Expert
 **Best For:** High-throughput systems, concurrent processing
 
-Demonstrates concurrent workflow execution with thread-safe state management, async processing, and real-time statistics.
+Demonstrates concurrent workflow execution spread over four engines by pluggable selection strategies, with async processing and real-time statistics.
 
 **Key Features:**
 - ✅ **Async Execution** - Background workflow processing with @Async
 - ✅ **Concurrent Processing** - Multiple workflows running simultaneously
-- ✅ **Thread-Safe State** - Atomic counters and concurrent collections
+- ✅ **Multiple Engines** - Engine selection strategies (round robin, priority, hash, ...)
 - ✅ **Batch Processing** - Process 10-1000+ requests efficiently
 - ✅ **Stress Testing** - Test system limits and throughput
 - ✅ **Real-Time Stats** - Monitor workflow execution metrics
-
-**Performance:**
-- **10 requests**: ~2.5s (3.6x speedup vs sequential)
-- **50 requests**: ~8.5s (5.3x speedup)
-- **100 requests**: ~15s (6.0x speedup)
-- **Throughput**: 8+ requests/second
 
 **Quick Start:**
 ```bash
@@ -97,12 +93,12 @@ curl http://localhost:8081/api/processing/stats
 
 | Feature | Simple | Complex | Concurrent |
 |---------|--------|---------|------------|
-| **Tasks** | 2 | 10+ | 4 |
+| **Tasks** | 2 | 10 + 1 route | 4 |
 | **Conditional Routing** | ❌ | ✅ | ❌ |
 | **Async Execution** | ❌ | ❌ | ✅ |
 | **Concurrent Processing** | ❌ | ❌ | ✅ |
 | **Business Logic Complexity** | Low | High | Medium |
-| **Thread Safety** | N/A | N/A | ✅ |
+| **Pend / Resume** | ❌ | ✅ | ❌ |
 | **Performance Monitoring** | ❌ | ❌ | ✅ |
 | **Best For** | Learning | Production | High-throughput |
 | **Port** | 8080 | 8080 | 8081 |
@@ -111,10 +107,10 @@ curl http://localhost:8081/api/processing/stats
 
 ### Beginner → Intermediate → Advanced
 
-1. **Start Here**: `simple-payment-processing`
+1. **Start Here**: `exemple_simple_process_payement`
    - Understand basic concepts
    - Learn task creation with @Task
-   - Explore fluent workflow API
+   - Start cases with `WorkflowEngine`
 
 2. **Level Up**: `complex-ecommerce-workflow`
    - Master conditional routing
@@ -129,63 +125,74 @@ curl http://localhost:8081/api/processing/stats
 ## Common Patterns Demonstrated
 
 ### Pattern 1: Sequential Task Execution
-**Used in:** All examples
-**Example:** Complex E-Commerce Workflow
+**Used in:** Simple, Concurrent
 
 ```java
-workflowFactory.builder(orderId)
-    .task("validateordertask")
-    .task("checkinventorytask")
-    .task("processpaymenttask")
-    .start();
+@Autowired WorkflowEngine workflowEngine;
+
+WorkflowContext ctx = workflowEngine.startWorkflow(
+        orderId,
+        List.of("validateOrderTask", "processPaymentTask"),   // @Task bean names
+        Map.of("amountCents", 9999L));
+CaseStatus status = workflowEngine.statusOf(ctx);              // COMPLETED / PENDING / FAILED
 ```
 
 ### Pattern 2: Conditional Routing
 **Used in:** Complex E-Commerce Workflow
 
 ```java
-@Task
-public class CustomerTypeRoute implements InvokableRoute {
+@Route("customerTypeRoute")
+public class CustomerTypeRoute implements ContextualRoute {
     @Override
-    public String executeRoute() {
-        return switch (customerType) {
-            case VIP -> "vipProcessingTask";
-            case REGULAR -> "standardProcessingTask";
-        };
+    public RouteResponse execute(WorkflowContext ctx) {
+        String type = (String) Variables.get(ctx, "customerType");
+        return StepResponses.branch("VIP".equals(type) ? "discounted" : "standard");
     }
 }
 ```
 
-### Pattern 3: Async Workflow Execution
+The definition (tasks, route, branches) is built with `WorkflowEngine.buildDefinitionFromNodes(...)`.
+
+### Pattern 3: Concurrent Execution over Several Engines
 **Used in:** Concurrent Workflow Execution
 
 ```java
-@Async
-public CompletableFuture<String> processAsync(Request request) {
-    return CompletableFuture.supplyAsync(() -> {
-        workflowFactory.builder(request.getId())
-            .task("task1")
-            .task("task2")
-            .start();
-        return request.getId();
-    });
+CompletableFuture.supplyAsync(
+        () -> workflowEngine.startWorkflow(requestId, engineName, STEPS, variables),
+        taskExecutor);
+```
+
+Every `WorkflowEngine` operation uses its own `RuntimeService`: cases with different ids run
+concurrently with no locking.
+
+### Pattern 4: Stateless Tasks and Process Variables
+**Used in:** All examples
+
+Tasks are singleton beans shared by every case: they read inputs from and write outputs to the
+process variables, never to fields.
+
+```java
+@Task("processPaymentTask")
+public class ProcessPaymentTask implements ContextualTask {
+    @Override
+    public TaskResponse execute(WorkflowContext ctx) {
+        Long amountCents = (Long) Variables.get(ctx, "amountCents");
+        if (amountCents == null || amountCents <= 0) {
+            return StepResponses.error("Invalid amount");          // case FAILED
+        }
+        Variables.set(ctx, "status", "PAYMENT_PROCESSED");
+        return StepResponses.proceed();
+    }
 }
 ```
 
-### Pattern 4: Variable Passing
-**Used in:** All examples
+### Pattern 5: Pend and Resume
+**Used in:** Complex E-Commerce Workflow
 
 ```java
-workflowFactory.builder(caseId)
-    .task("task1")
-    .variable("order", orderData)
-    .variable("userId", userId)
-    .start();
-
-// Access in task
-OrderRequest order = (OrderRequest) getWorkflowContext()
-    .getVariables()
-    .getValue("order");
+return StepResponses.pendAndRetry("backorder");                 // in a task
+workflowEngine.resumeWorkflow(orderId, Map.of("restocked", true)); // later
+workflowEngine.caseInfo(orderId);                                // status, work basket, error, variables
 ```
 
 ## Running All Examples
@@ -193,7 +200,7 @@ OrderRequest order = (OrderRequest) getWorkflowContext()
 ### Prerequisites
 
 ```bash
-# Install the workflow starter
+# JDK 25; install the workflow starter
 cd ../
 mvn clean install
 ```
@@ -216,24 +223,29 @@ curl -X POST http://localhost:8081/api/processing/batch/small
 
 ## Example-Specific Configuration
 
+### Simple Payment Processing
+```yaml
+server.port: 8080
+workflow.engines[0].name: order-engine
+workflow.engines[0].storage.type: memory
+```
+
 ### Complex E-Commerce Workflow
 ```yaml
 server.port: 8080
 workflow.engines[0].name: ecommerce-engine
-workflow.engines[0].storage.type: MEMORY
+workflow.engines[0].storage.type: memory
 ```
 
 ### Concurrent Workflow Execution
 ```yaml
 server.port: 8081
-workflow.engines[0].name: processing-engine
-workflow.engines[0].storage.type: MEMORY  # Thread-safe
-
-# Thread pool configuration
-executor.corePoolSize: 10
-executor.maxPoolSize: 50
-executor.queueCapacity: 100
+processing.engine-selection.strategy: ROUND_ROBIN   # example property
+workflow.engines[0..3].name: processing-engine-0 .. processing-engine-3
+workflow.engines[0..3].storage.type: memory
 ```
+
+Thread pool: `taskExecutor` bean in `ConcurrentWorkflowApplication` (10 core / 50 max threads, queue 100).
 
 ## Testing the Examples
 
@@ -260,19 +272,20 @@ echo "\nAll tests completed!"
 ### From Simple Example
 - ✅ Basic workflow structure
 - ✅ Task creation with `@Task`
-- ✅ Fluent workflow builder API
+- ✅ `WorkflowEngine.startWorkflow` / `statusOf` / `caseInfo`
 - ✅ REST API integration
 
 ### From Complex Example
-- ✅ 10+ tasks in a single workflow
-- ✅ Conditional routing with `InvokableRoute`
+- ✅ 10 tasks in a single workflow
+- ✅ Conditional routing with a `@Route` `ContextualRoute`
+- ✅ Pend (`pendAndRetry`) and `resumeWorkflow`
 - ✅ Complex business logic (discounts, inventory, shipping)
 - ✅ Variable passing between tasks
 - ✅ Error handling and validation
 
 ### From Concurrent Example
 - ✅ Async workflow execution with `@Async`
-- ✅ Thread-safe state management
+- ✅ Several engines and engine selection strategies
 - ✅ Concurrent batch processing
 - ✅ Performance monitoring
 - ✅ Stress testing capabilities

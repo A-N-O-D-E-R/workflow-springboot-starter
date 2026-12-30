@@ -1,6 +1,5 @@
 package com.anode.workflow.example.complex.model;
 
-import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
@@ -13,7 +12,6 @@ import java.util.List;
  */
 @Data
 @NoArgsConstructor
-@AllArgsConstructor
 public class OrderRequest implements Serializable {
     private static final long serialVersionUID = 1L;
     private String orderId;
@@ -37,9 +35,9 @@ public class OrderRequest implements Serializable {
         CREDIT_CARD, DEBIT_CARD, PAYPAL, BANK_TRANSFER, CRYPTOCURRENCY
     }
 
+    // no all-args constructor: Jackson would use it as creator and reject missing primitive fields
     @Data
     @NoArgsConstructor
-    @AllArgsConstructor
     public static class OrderItem implements Serializable {
         private static final long serialVersionUID = 1L;
         private String productId;
@@ -48,5 +46,17 @@ public class OrderRequest implements Serializable {
         private BigDecimal unitPrice;
         private boolean inStock;
         private String warehouseLocation;
+
+        public static OrderItem of(String productId, String productName, int quantity, BigDecimal unitPrice,
+                                   boolean inStock, String warehouseLocation) {
+            OrderItem item = new OrderItem();
+            item.setProductId(productId);
+            item.setProductName(productName);
+            item.setQuantity(quantity);
+            item.setUnitPrice(unitPrice);
+            item.setInStock(inStock);
+            item.setWarehouseLocation(warehouseLocation);
+            return item;
+        }
     }
 }

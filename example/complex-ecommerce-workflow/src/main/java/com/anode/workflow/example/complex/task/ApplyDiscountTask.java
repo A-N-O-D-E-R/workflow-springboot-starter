@@ -1,50 +1,33 @@
 package com.anode.workflow.example.complex.task;
 
-import com.anode.workflow.entities.steps.InvokableTask;
-import com.anode.workflow.entities.steps.responses.StepResponseType;
 import com.anode.workflow.entities.steps.responses.TaskResponse;
+import com.anode.workflow.entities.workflows.WorkflowContext;
 import com.anode.workflow.spring.autoconfigure.annotations.Task;
-import com.anode.workflow.example.complex.model.OrderRequest;
-import lombok.AllArgsConstructor;
+import com.anode.workflow.spring.autoconfigure.runtime.ContextualTask;
+import com.anode.workflow.spring.autoconfigure.runtime.StepResponses;
+import com.anode.workflow.spring.autoconfigure.runtime.Variables;
 import lombok.extern.slf4j.Slf4j;
 
-import java.math.BigDecimal;
+import static com.anode.workflow.example.complex.task.OrderVariables.*;
 
+/** Applies the discount of the {@code discounted} branch: VIP 20%, corporate 15%, promo code 10%. */
 @Slf4j
-@Task("applydiscounttask")
-@AllArgsConstructor
-public class ApplyDiscountTask implements InvokableTask {
-
-    private final Object context;
+@Task("applyDiscountTask")
+public class ApplyDiscountTask implements ContextualTask {
 
     @Override
-    public TaskResponse executeStep() {
+    public TaskResponse execute(WorkflowContext ctx) {
         log.info("==> Executing ApplyDiscountTask");
-
-        if (context instanceof OrderRequest order) {
-            BigDecimal discount = BigDecimal.ZERO;
-
-            // VIP customers get 20% discount
-            if (order.getCustomerType() == OrderRequest.CustomerType.VIP) {
-                discount = order.getTotalAmount().multiply(new BigDecimal("0.20"));
-                log.info("VIP discount applied: {}", discount);
-            }
-            // Corporate customers get 15% discount
-            else if (order.getCustomerType() == OrderRequest.CustomerType.CORPORATE) {
-                discount = order.getTotalAmount().multiply(new BigDecimal("0.15"));
-                log.info("Corporate discount applied: {}", discount);
-            }
-            // Promo code discount
-            else if (order.getPromoCode() != null && !order.getPromoCode().isEmpty()) {
-                discount = order.getTotalAmount().multiply(new BigDecimal("0.10"));
-                log.info("Promo code discount applied: {}", discount);
-            }
-
-            BigDecimal finalAmount = order.getTotalAmount().subtract(discount);
-            log.info("Discount amount: {}", discount);
-            log.info("Final amount after discount: {}", finalAmount);
-        }
-
-        return new TaskResponse(StepResponseType.OK_PROCEED, null, ".");
+        long total = cents(ctx, TOTAL_CENTS);
+        int percent = switch (String.valueOf(string(ctx, CUSTOMER_TYPE))) {
+            case "VIP" -> 20;
+            case "CORPORATE" -> 15;
+            default -> 10; // promo code
+        };
+        long discount = total * percent / 100;
+        Variables.set(ctx, DISCOUNT_CENTS, discount);
+        Variables.set(ctx, FINAL_AMOUNT_CENTS, total - discount);
+        log.info("{}% discount: {}, final amount: {}", percent, money(discount), money(total - discount));
+        return StepResponses.proceed();
     }
 }

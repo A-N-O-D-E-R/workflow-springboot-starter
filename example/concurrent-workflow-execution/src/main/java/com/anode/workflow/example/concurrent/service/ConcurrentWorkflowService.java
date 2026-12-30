@@ -1,328 +1,190 @@
 package com.anode.workflow.example.concurrent.service;
 
+import com.anode.workflow.entities.workflows.WorkflowContext;
 import com.anode.workflow.example.concurrent.model.DataProcessingRequest;
 import com.anode.workflow.example.concurrent.strategy.EngineSelectionStrategy;
-import com.anode.workflow.spring.autoconfigure.runtime.FluentWorkflowBuilderFactory;
-import lombok.RequiredArgsConstructor;
+import com.anode.workflow.spring.autoconfigure.runtime.CaseInfo;
+import com.anode.workflow.spring.autoconfigure.runtime.CaseStatus;
+import com.anode.workflow.spring.autoconfigure.runtime.WorkflowEngine;
+import com.anode.workflow.spring.autoconfigure.runtime.WorkflowRuntimes;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static com.anode.workflow.example.concurrent.task.RequestVariables.*;
+
 /**
- * Service demonstrating concurrent workflow execution.
+ * Runs many processing workflows concurrently, spread over several engines.
  *
- * <p>This service shows how multiple workflows can execute simultaneously
- * in a thread-safe manner using the workflow engine.
- *
- * <p>Key Features:
- * <ul>
- *   <li>Async workflow execution with @Async</li>
- *   <li>Multiple workflows running concurrently</li>
- *   <li>Thread-safe workflow state management</li>
- *   <li>Real-time progress tracking</li>
- *   <li>Concurrent workflow statistics</li>
- * </ul>
+ * <p>{@link WorkflowEngine} uses a new {@code RuntimeService} for every operation, so cases with
+ * different ids run concurrently without any locking or retry on the caller's side. The tasks are
+ * stateless singleton beans: each case's data lives in its process variables.
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class ConcurrentWorkflowService {
 
-    private final FluentWorkflowBuilderFactory workflowFactory;
-    private final Map<String, EngineSelectionStrategy> strategies;
+    /** Steps of every processing case, by {@code @Task} bean name. */
+    public static final List<String> STEPS =
+            List.of("validateRequestTask", "processDataTask", "generateResultTask", "notifyUserTask");
 
-    @Value("${workflow.engine-selection.strategy:ROUND_ROBIN}")
+    private final WorkflowEngine workflowEngine;
+    private final Map<String, EngineSelectionStrategy> strategies;
+    private final Executor executor;
+    private final String[] availableEngines;
+
+    @Value("${processing.engine-selection.strategy:ROUND_ROBIN}")
     private String defaultStrategyName;
 
-    @Value("${workflow.engine-selection.available-engines:processing-engine-0,processing-engine-1,processing-engine-2,processing-engine-3}")
-    private String[] availableEngines;
+    private final AtomicInteger totalWorkflowsStarted = new AtomicInteger();
+    private final AtomicInteger totalWorkflowsCompleted = new AtomicInteger();
+    private final AtomicInteger totalWorkflowsFailed = new AtomicInteger();
+    private final Map<String, AtomicInteger> casesPerEngine = new ConcurrentHashMap<>();
+    /** Engine of each request, to read its case back. */
+    private final Map<String, String> engineOfRequest = new ConcurrentHashMap<>();
 
-    @Value("${workflow.retry.max-attempts:5}")
-    private int maxRetryAttempts;
-
-    @Value("${workflow.retry.initial-backoff-ms:100}")
-    private long initialBackoffMs;
-
-    @Value("${workflow.retry.max-backoff-ms:5000}")
-    private long maxBackoffMs;
-
-    // Thread-safe counters for statistics
-    private final AtomicInteger totalWorkflowsStarted = new AtomicInteger(0);
-    private final AtomicInteger totalWorkflowsCompleted = new AtomicInteger(0);
-    private final AtomicInteger totalWorkflowsFailed = new AtomicInteger(0);
-    private final AtomicInteger totalRetries = new AtomicInteger(0);
-    private final AtomicInteger totalBusyExceptions = new AtomicInteger(0);
-
-    // Thread-safe map to track workflow status
-    private final ConcurrentHashMap<String, WorkflowStatus> workflowStatuses = new ConcurrentHashMap<>();
-
-    /**
-     * Execute a single workflow asynchronously using the default strategy.
-     *
-     * <p>This method returns immediately while the workflow executes in the background.
-     */
-    @Async
-    public CompletableFuture<String> processRequestAsync(DataProcessingRequest request) {
-        return processRequestAsync(request, defaultStrategyName);
+    public ConcurrentWorkflowService(
+            WorkflowEngine workflowEngine,
+            WorkflowRuntimes runtimes,
+            Map<String, EngineSelectionStrategy> strategies,
+            @Qualifier("taskExecutor") Executor executor) {
+        this.workflowEngine = workflowEngine;
+        this.strategies = strategies;
+        this.executor = executor;
+        // every configured engine (workflow.engines[n].name) takes part in the distribution
+        this.availableEngines = runtimes.names().toArray(String[]::new);
     }
 
-    /**
-     * Execute a single workflow asynchronously using a specific strategy.
-     *
-     * <p>This method returns immediately while the workflow executes in the background.
-     *
-     * @param request The data processing request
-     * @param strategyName The engine selection strategy to use (ROUND_ROBIN, PRIORITY_BASED, etc.)
-     */
-    @Async
-    public CompletableFuture<String> processRequestAsync(DataProcessingRequest request, String strategyName) {
-        return CompletableFuture.supplyAsync(() -> {
-            try {
-                log.info(">>> Starting async workflow for request: {}", request.getRequestId());
-                workflowStatuses.put(request.getRequestId(), WorkflowStatus.RUNNING);
-                totalWorkflowsStarted.incrementAndGet();
-
-                // Select engine using the specified strategy
-                EngineSelectionStrategy strategy = getStrategy(strategyName);
-                String engineName = strategy.selectEngine(request, availableEngines);
-
-                log.info("[{}] Using strategy: {} → Engine: {}",
-                    request.getRequestId(), strategy.getStrategyName(), engineName);
-
-                // Execute the workflow with retry logic for RuntimeBusyException
-                executeWorkflowWithRetry(request, engineName);
-
-                workflowStatuses.put(request.getRequestId(), WorkflowStatus.COMPLETED);
-                totalWorkflowsCompleted.incrementAndGet();
-
-                log.info("<<< Completed async workflow for request: {}", request.getRequestId());
-                return request.getRequestId();
-
-            } catch (Exception e) {
-                log.error("!!! Failed workflow for request: {}", request.getRequestId(), e);
-                workflowStatuses.put(request.getRequestId(), WorkflowStatus.FAILED);
-                totalWorkflowsFailed.incrementAndGet();
-                throw new RuntimeException("Workflow failed", e);
-            }
-        });
+    /** Runs one request on the {@code taskExecutor} thread pool, using the default strategy. */
+    @Async("taskExecutor")
+    public CompletableFuture<CaseStatus> processRequestAsync(DataProcessingRequest request) {
+        return CompletableFuture.completedFuture(process(request, defaultStrategyName));
     }
 
-    /**
-     * Execute workflow with exponential backoff retry logic for RuntimeBusyException.
-     *
-     * <p>When a RuntimeBusyException is thrown, it means the RuntimeService is currently
-     * processing another case start. This method retries with exponential backoff:
-     * <ul>
-     *   <li>Initial backoff: 100ms (configurable)</li>
-     *   <li>Exponential increase: backoff *= 2</li>
-     *   <li>Max backoff: 5000ms (configurable)</li>
-     *   <li>Max attempts: 5 (configurable)</li>
-     * </ul>
-     *
-     * @param request The data processing request
-     * @param engineName The selected engine name
-     * @throws RuntimeBusyException if max retry attempts exceeded
-     */
-    private void executeWorkflowWithRetry(DataProcessingRequest request, String engineName) {
-        int attempt = 0;
-        long backoffMs = initialBackoffMs;
-        RuntimeException lastException = null;
+    /** Runs one request on the {@code taskExecutor} thread pool, using the given strategy. */
+    @Async("taskExecutor")
+    public CompletableFuture<CaseStatus> processRequestAsync(DataProcessingRequest request, String strategyName) {
+        return CompletableFuture.completedFuture(process(request, strategyName));
+    }
 
-        while (attempt < maxRetryAttempts) {
-            try {
-                // Attempt to start the workflow
-                workflowFactory.builder(request.getRequestId())
-                    .engine(engineName)
-                    .task("validaterequesttask")
-                    .task("processdatatask")
-                    .task("generateresulttask")
-                    .task("notifyusertask")
-                    .variable("request", request)
-                    .variable("startTime", System.currentTimeMillis())
-                    .start();
+    /** Runs one request to its end on the calling thread. */
+    public CaseStatus process(DataProcessingRequest request, String strategyName) {
+        EngineSelectionStrategy strategy = getStrategy(strategyName);
+        String engineName = strategy.selectEngine(request, availableEngines);
+        log.info(">>> [{}] strategy {} -> engine {}", request.getRequestId(), strategy.getStrategyName(), engineName);
 
-                // Success! Log if we had to retry
-                if (attempt > 0) {
-                    log.info("[{}] Successfully started workflow after {} retries",
-                        request.getRequestId(), attempt);
-                }
-                return; // Exit on success
-
-            } catch (RuntimeException e) {
-                lastException = e;
-                attempt++;
-                totalBusyExceptions.incrementAndGet();
-
-                if (attempt >= maxRetryAttempts) {
-                    // Max retries exceeded
-                    log.error("[{}] Failed to start workflow after {} attempts. RuntimeService is busy.",
-                        request.getRequestId(), maxRetryAttempts);
-                    workflowStatuses.put(request.getRequestId(), WorkflowStatus.QUEUED);
-                    throw new RuntimeException(
-                        String.format("Failed to start workflow for request %s after %d attempts. " +
-                            "RuntimeService is busy processing other cases. Please try again later.",
-                            request.getRequestId(), maxRetryAttempts));
-                }
-
-                // Log retry attempt
-                log.warn("[{}] RuntimeService busy (attempt {}/{}). Retrying in {}ms... Reason: {}",
-                    request.getRequestId(), attempt, maxRetryAttempts, backoffMs, e.getMessage());
-
-                totalRetries.incrementAndGet();
-
-                // Wait with exponential backoff
-                try {
-                    Thread.sleep(backoffMs);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    log.error("[{}] Interrupted during retry backoff", request.getRequestId());
-                    throw new RuntimeException("Workflow execution interrupted during retry", ie);
-                }
-
-                // Increase backoff exponentially (with max cap)
-                backoffMs = Math.min(backoffMs * 2, maxBackoffMs);
-            }
-        }
-
-        // Should never reach here, but throw last exception as safety
-        if (lastException != null) {
-            throw lastException;
+        engineOfRequest.put(request.getRequestId(), engineName);
+        casesPerEngine.computeIfAbsent(engineName, e -> new AtomicInteger()).incrementAndGet();
+        totalWorkflowsStarted.incrementAndGet();
+        try {
+            WorkflowContext ctx = workflowEngine.startWorkflow(
+                    request.getRequestId(), engineName, STEPS, toVariables(request));
+            CaseStatus status = workflowEngine.statusOf(ctx);
+            (status == CaseStatus.COMPLETED ? totalWorkflowsCompleted : totalWorkflowsFailed).incrementAndGet();
+            log.info("<<< [{}] {}", request.getRequestId(), status);
+            return status;
+        } catch (RuntimeException e) {
+            log.error("!!! [{}] workflow failed", request.getRequestId(), e);
+            totalWorkflowsFailed.incrementAndGet();
+            return CaseStatus.FAILED;
         }
     }
 
-    /**
-     * Get a strategy by name, falling back to default if not found.
-     */
-    private EngineSelectionStrategy getStrategy(String strategyName) {
-        String key = strategyName.toLowerCase().replace("_", "") + "Strategy";
-        EngineSelectionStrategy strategy = strategies.get(key);
-
-        if (strategy == null) {
-            log.warn("Strategy '{}' not found, using default strategy", strategyName);
-            // Fallback to first available strategy
-            strategy = strategies.values().iterator().next();
-        }
-
-        return strategy;
-    }
-
-    /**
-     * Execute multiple workflows concurrently.
-     *
-     * <p>This demonstrates the workflow engine's ability to handle
-     * multiple concurrent workflow executions safely.
-     */
+    /** Runs all requests concurrently on the {@code taskExecutor} pool and waits for them. */
     public void processBatchConcurrently(List<DataProcessingRequest> requests) {
-        log.info("================================================");
         log.info("Starting batch processing of {} requests concurrently", requests.size());
-        log.info("================================================");
+        long start = System.currentTimeMillis();
 
-        long batchStartTime = System.currentTimeMillis();
+        List<CompletableFuture<CaseStatus>> futures = requests.stream()
+                .map(r -> CompletableFuture.supplyAsync(() -> process(r, defaultStrategyName), executor))
+                .toList();
+        CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).join();
 
-        // Launch all workflows concurrently
-        List<CompletableFuture<String>> futures = requests.stream()
-            .map(this::processRequestAsync)
-            .toList();
-
-        // Wait for all to complete
-        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
-            .thenRun(() -> {
-                long batchDuration = System.currentTimeMillis() - batchStartTime;
-
-                log.info("================================================");
-                log.info("Batch processing completed");
-                log.info("Total requests: {}", requests.size());
-                log.info("Duration: {}ms", batchDuration);
-                log.info("Average: {}ms per request", batchDuration / requests.size());
-                log.info("================================================");
-            })
-            .join();
+        long duration = System.currentTimeMillis() - start;
+        log.info("Batch of {} requests completed in {}ms", requests.size(), duration);
     }
 
-    /**
-     * Execute workflows with controlled concurrency.
-     *
-     * <p>Processes requests in parallel batches to control system load.
-     */
+    /** Processes requests in successive concurrent batches, to bound the load. */
     public void processWithControlledConcurrency(List<DataProcessingRequest> requests, int batchSize) {
         log.info("Processing {} requests with batch size {}", requests.size(), batchSize);
-
         for (int i = 0; i < requests.size(); i += batchSize) {
-            int end = Math.min(i + batchSize, requests.size());
-            List<DataProcessingRequest> batch = requests.subList(i, end);
-
-            log.info("Processing batch {} - {} (size: {})", i, end, batch.size());
-            processBatchConcurrently(batch);
+            processBatchConcurrently(requests.subList(i, Math.min(i + batchSize, requests.size())));
         }
     }
 
-    /**
-     * Get current workflow statistics.
-     */
-    public WorkflowStats getStats() {
-        return new WorkflowStats(
-            totalWorkflowsStarted.get(),
-            totalWorkflowsCompleted.get(),
-            totalWorkflowsFailed.get(),
-            totalWorkflowsStarted.get() - totalWorkflowsCompleted.get() - totalWorkflowsFailed.get(),
-            totalRetries.get(),
-            totalBusyExceptions.get()
-        );
+    /** The persisted state of a request's case. */
+    public Optional<CaseInfo> caseInfo(String requestId) {
+        String engine = engineOfRequest.get(requestId);
+        return engine == null ? Optional.empty() : workflowEngine.caseInfo(requestId, engine);
     }
 
-    /**
-     * Get information about available strategies.
-     */
-    public List<String> getAvailableStrategies() {
+    private static Map<String, Object> toVariables(DataProcessingRequest request) {
+        return Map.of(
+                USER_ID, String.valueOf(request.getUserId()),
+                TYPE, request.getType() == null ? "DATA_ANALYSIS" : request.getType().name(),
+                DATA_ITEMS, request.getDataItems() == null ? List.of() : List.copyOf(request.getDataItems()),
+                PRIORITY, request.getPriority());
+    }
+
+    /** A strategy by its name (ROUND_ROBIN, PRIORITY_BASED...), the default one when unknown. */
+    private EngineSelectionStrategy getStrategy(String strategyName) {
         return strategies.values().stream()
-            .map(EngineSelectionStrategy::getStrategyName)
-            .sorted()
-            .toList();
+                .filter(s -> s.getStrategyName().equalsIgnoreCase(strategyName))
+                .findFirst()
+                .orElseGet(() -> {
+                    log.warn("Strategy '{}' not found, using {}", strategyName, defaultStrategyName);
+                    return strategies.values().stream()
+                            .filter(s -> s.getStrategyName().equalsIgnoreCase(defaultStrategyName))
+                            .findFirst()
+                            .orElseThrow();
+                });
     }
 
-    /**
-     * Get the currently configured default strategy.
-     */
+    public WorkflowStats getStats() {
+        Map<String, Integer> perEngine = new TreeMap<>();
+        casesPerEngine.forEach((engine, count) -> perEngine.put(engine, count.get()));
+        return new WorkflowStats(
+                totalWorkflowsStarted.get(),
+                totalWorkflowsCompleted.get(),
+                totalWorkflowsFailed.get(),
+                totalWorkflowsStarted.get() - totalWorkflowsCompleted.get() - totalWorkflowsFailed.get(),
+                perEngine);
+    }
+
+    public List<String> getAvailableStrategies() {
+        return strategies.values().stream().map(EngineSelectionStrategy::getStrategyName).sorted().toList();
+    }
+
     public String getDefaultStrategy() {
         return defaultStrategyName;
     }
 
-    /**
-     * Get the list of available engines.
-     */
     public String[] getAvailableEngines() {
         return availableEngines;
     }
 
-    /**
-     * Reset statistics.
-     */
     public void resetStats() {
         totalWorkflowsStarted.set(0);
         totalWorkflowsCompleted.set(0);
         totalWorkflowsFailed.set(0);
-        totalRetries.set(0);
-        totalBusyExceptions.set(0);
-        workflowStatuses.clear();
-    }
-
-    public enum WorkflowStatus {
-        RUNNING, COMPLETED, FAILED, QUEUED
+        casesPerEngine.clear();
     }
 
     public record WorkflowStats(
-        int totalStarted,
-        int totalCompleted,
-        int totalFailed,
-        int currentlyRunning,
-        int totalRetries,
-        int totalBusyExceptions
-    ) {}
+            int totalStarted,
+            int totalCompleted,
+            int totalFailed,
+            int currentlyRunning,
+            Map<String, Integer> casesPerEngine) {}
 }

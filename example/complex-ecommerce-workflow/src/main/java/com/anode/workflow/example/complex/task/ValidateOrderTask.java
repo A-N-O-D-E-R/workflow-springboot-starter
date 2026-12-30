@@ -1,47 +1,36 @@
 package com.anode.workflow.example.complex.task;
 
-import com.anode.workflow.entities.steps.InvokableTask;
-import com.anode.workflow.entities.steps.responses.StepResponseType;
 import com.anode.workflow.entities.steps.responses.TaskResponse;
+import com.anode.workflow.entities.workflows.WorkflowContext;
 import com.anode.workflow.spring.autoconfigure.annotations.Task;
-import com.anode.workflow.example.complex.model.OrderRequest;
-import lombok.AllArgsConstructor;
+import com.anode.workflow.spring.autoconfigure.runtime.ContextualTask;
+import com.anode.workflow.spring.autoconfigure.runtime.StepResponses;
 import lombok.extern.slf4j.Slf4j;
 
-/**
- * Validates order data, customer information, and business rules.
- */
-@Slf4j
-@Task("validateordertask")
-@AllArgsConstructor
-public class ValidateOrderTask implements InvokableTask {
+import static com.anode.workflow.example.complex.task.OrderVariables.*;
 
-    private final Object context;
+/** Validates order data, customer information, and business rules. */
+@Slf4j
+@Task("validateOrderTask")
+public class ValidateOrderTask implements ContextualTask {
 
     @Override
-    public TaskResponse executeStep() {
-        log.info("==> Executing ValidateOrderTask");
+    public TaskResponse execute(WorkflowContext ctx) {
+        log.info("==> Executing ValidateOrderTask for order {}", ctx.getCaseId());
+        long total = cents(ctx, TOTAL_CENTS);
+        int itemCount = items(ctx).size();
+        log.info("Customer: {} (Type: {}), total: {}, items: {}",
+                string(ctx, CUSTOMER_ID), string(ctx, CUSTOMER_TYPE), money(total), itemCount);
 
-        if (context instanceof OrderRequest order) {
-            log.info("Validating order: {}", order.getOrderId());
-            log.info("Customer: {} (Type: {})", order.getCustomerId(), order.getCustomerType());
-            log.info("Total amount: {}", order.getTotalAmount());
-            log.info("Items count: {}", order.getItems().size());
-
-            // Validation logic
-            if (order.getTotalAmount().doubleValue() < 0) {
-                log.error("Invalid order amount: {}", order.getTotalAmount());
-                return new TaskResponse(StepResponseType.ERROR_PEND, "invalidAmount", ".");
-            }
-
-            if (order.getItems().isEmpty()) {
-                log.error("Order has no items");
-                return new TaskResponse(StepResponseType.ERROR_PEND, "noItems", ".");
-            }
-
-            log.info("Order validation successful");
+        if (total < 0) {
+            log.error("Invalid order amount: {}", money(total));
+            return StepResponses.error("Invalid order amount: " + money(total));
         }
-
-        return new TaskResponse(StepResponseType.OK_PROCEED, null, ".");
+        if (itemCount == 0) {
+            log.error("Order has no items");
+            return StepResponses.error("Order has no items");
+        }
+        log.info("Order validation successful");
+        return StepResponses.proceed();
     }
 }

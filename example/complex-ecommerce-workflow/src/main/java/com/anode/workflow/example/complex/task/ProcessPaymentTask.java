@@ -1,48 +1,35 @@
 package com.anode.workflow.example.complex.task;
 
-import com.anode.workflow.entities.steps.InvokableTask;
-import com.anode.workflow.entities.steps.responses.StepResponseType;
 import com.anode.workflow.entities.steps.responses.TaskResponse;
+import com.anode.workflow.entities.workflows.WorkflowContext;
 import com.anode.workflow.spring.autoconfigure.annotations.Task;
-import com.anode.workflow.example.complex.model.OrderRequest;
-import lombok.AllArgsConstructor;
+import com.anode.workflow.spring.autoconfigure.runtime.ContextualTask;
+import com.anode.workflow.spring.autoconfigure.runtime.StepResponses;
+import com.anode.workflow.spring.autoconfigure.runtime.Variables;
 import lombok.extern.slf4j.Slf4j;
 
-import java.math.BigDecimal;
+import static com.anode.workflow.example.complex.task.OrderVariables.*;
 
+/** Charges final amount + shipping. Cryptocurrency is declined: the case fails (error work basket). */
 @Slf4j
-@Task("processpaymenttask")
-@AllArgsConstructor
-public class ProcessPaymentTask implements InvokableTask {
-
-    private final Object context;
+@Task("processPaymentTask")
+public class ProcessPaymentTask implements ContextualTask {
 
     @Override
-    public TaskResponse executeStep() {
+    public TaskResponse execute(WorkflowContext ctx) {
         log.info("==> Executing ProcessPaymentTask");
+        String method = string(ctx, PAYMENT_METHOD);
+        long amount = cents(ctx, FINAL_AMOUNT_CENTS) + cents(ctx, SHIPPING_CENTS);
+        log.info("Charging {} by {} for order {}", money(amount), method, ctx.getCaseId());
 
-        if (context instanceof OrderRequest order) {
-            log.info("Processing payment for order: {}", order.getOrderId());
-            log.info("Payment method: {}", order.getPaymentMethod());
-            log.info("Amount to charge: {}", order.getTotalAmount());
-
-            // Simulate payment processing
-            boolean paymentSuccess = simulatePaymentProcessing(order.getPaymentMethod());
-
-            if (!paymentSuccess) {
-                log.error("Payment failed for order: {}", order.getOrderId());
-                return new TaskResponse(StepResponseType.ERROR_PEND, "paymentFailed", ".");
-            }
-
-            String transactionId = "TXN-" + System.currentTimeMillis();
-            log.info("Payment processed successfully with transaction ID: {}", transactionId);
+        if ("CRYPTOCURRENCY".equals(method)) {
+            log.error("Payment declined for order {}", ctx.getCaseId());
+            return StepResponses.error("Payment method not supported: " + method);
         }
-
-        return new TaskResponse(StepResponseType.OK_PROCEED, null, ".");
-    }
-
-    private boolean simulatePaymentProcessing(OrderRequest.PaymentMethod method) {
-        // Simulate 95% success rate
-        return Math.random() > 0.05;
+        String transactionId = "TXN-" + ctx.getCaseId();
+        Variables.set(ctx, CHARGED_CENTS, amount);
+        Variables.set(ctx, TRANSACTION_ID, transactionId);
+        log.info("Payment processed with transaction ID: {}", transactionId);
+        return StepResponses.proceed();
     }
 }

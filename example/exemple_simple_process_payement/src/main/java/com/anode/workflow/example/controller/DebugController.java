@@ -1,25 +1,23 @@
 package com.anode.workflow.example.controller;
 
-import com.anode.workflow.service.runtime.RuntimeService;
+import com.anode.workflow.spring.autoconfigure.scanner.TaskScanner;
+import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 
+/** Lists the {@code @Task} beans the starter discovered. */
 @RestController
+@RequestMapping("/api/debug")
+@RequiredArgsConstructor
 public class DebugController {
 
-    private final List<RuntimeService> services;
+    private final TaskScanner taskScanner;
 
-    public DebugController(List<RuntimeService> services) {
-        this.services = services;
-    }
-
-    @GetMapping("/engines")
-    public List<String> engines() {
-        // Return a list with the count of configured engines
-        return services.stream()
-            .map(s -> "engine-" + services.indexOf(s))
-            .toList();
+    @GetMapping("/tasks")
+    public List<String> tasks() {
+        return taskScanner.getRegistry().keySet().stream().sorted().toList();
     }
 }

@@ -1,31 +1,23 @@
 package com.anode.workflow.example.complex.task;
 
-import com.anode.workflow.entities.steps.InvokableTask;
-import com.anode.workflow.entities.steps.responses.StepResponseType;
 import com.anode.workflow.entities.steps.responses.TaskResponse;
+import com.anode.workflow.entities.workflows.WorkflowContext;
 import com.anode.workflow.spring.autoconfigure.annotations.Task;
-import com.anode.workflow.example.complex.model.OrderRequest;
-import lombok.AllArgsConstructor;
+import com.anode.workflow.spring.autoconfigure.runtime.ContextualTask;
+import com.anode.workflow.spring.autoconfigure.runtime.StepResponses;
 import lombok.extern.slf4j.Slf4j;
 
-@Slf4j
-@Task("updateinventorytask")
-@AllArgsConstructor
-public class UpdateInventoryTask implements InvokableTask {
+import static com.anode.workflow.example.complex.task.OrderVariables.items;
 
-    private final Object context;
+@Slf4j
+@Task("updateInventoryTask")
+public class UpdateInventoryTask implements ContextualTask {
 
     @Override
-    public TaskResponse executeStep() {
+    public TaskResponse execute(WorkflowContext ctx) {
         log.info("==> Executing UpdateInventoryTask");
-
-        if (context instanceof OrderRequest order) {
-            for (OrderRequest.OrderItem item : order.getItems()) {
-                log.info("Updating inventory: Deducting {} units of {}",
-                    item.getQuantity(), item.getProductName());
-            }
-        }
-
-        return new TaskResponse(StepResponseType.OK_PROCEED, null, ".");
+        items(ctx).forEach(item -> log.info("Updating inventory: deducting {} units of {}",
+                item.get("quantity"), item.get("productName")));
+        return StepResponses.proceed();
     }
 }

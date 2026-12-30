@@ -1,33 +1,26 @@
 package com.anode.workflow.example.complex.task;
 
-import com.anode.workflow.entities.steps.InvokableTask;
-import com.anode.workflow.entities.steps.responses.StepResponseType;
 import com.anode.workflow.entities.steps.responses.TaskResponse;
+import com.anode.workflow.entities.workflows.WorkflowContext;
 import com.anode.workflow.spring.autoconfigure.annotations.Task;
-import com.anode.workflow.example.complex.model.OrderRequest;
-import lombok.AllArgsConstructor;
+import com.anode.workflow.spring.autoconfigure.runtime.ContextualTask;
+import com.anode.workflow.spring.autoconfigure.runtime.StepResponses;
+import com.anode.workflow.spring.autoconfigure.runtime.Variables;
 import lombok.extern.slf4j.Slf4j;
 
-@Slf4j
-@Task("arrangeshippingtask")
-@AllArgsConstructor
-public class ArrangeShippingTask implements InvokableTask {
+import static com.anode.workflow.example.complex.task.OrderVariables.*;
 
-    private final Object context;
+@Slf4j
+@Task("arrangeShippingTask")
+public class ArrangeShippingTask implements ContextualTask {
 
     @Override
-    public TaskResponse executeStep() {
+    public TaskResponse execute(WorkflowContext ctx) {
         log.info("==> Executing ArrangeShippingTask");
-
-        if (context instanceof OrderRequest order) {
-            String shippingMethod = order.isInternational() ? "International Courier" : "Domestic Express";
-            String trackingNumber = "TRACK-" + System.currentTimeMillis();
-
-            log.info("Arranging {} shipping to: {}", shippingMethod, order.getShippingAddress());
-            log.info("Tracking number: {}", trackingNumber);
-            log.info("Shipping arrangement completed");
-        }
-
-        return new TaskResponse(StepResponseType.OK_PROCEED, null, ".");
+        String method = flag(ctx, INTERNATIONAL) ? "International Courier" : "Domestic Express";
+        String trackingNumber = "TRACK-" + ctx.getCaseId();
+        Variables.set(ctx, TRACKING_NUMBER, trackingNumber);
+        log.info("Arranging {} shipping to: {} (tracking {})", method, string(ctx, SHIPPING_ADDRESS), trackingNumber);
+        return StepResponses.proceed();
     }
 }

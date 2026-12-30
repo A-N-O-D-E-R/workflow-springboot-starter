@@ -1,373 +1,192 @@
 # Concurrent Workflow Execution Example
 
-This example demonstrates **concurrent workflow execution** with **thread-safe state management**, **async processing**, and **real-time statistics**.
+Runs many workflow cases **concurrently**, spread over **four engines** by a pluggable
+**engine selection strategy**, with async processing and live statistics.
 
 ## Features Demonstrated
 
-- ✅ **Async Workflow Execution** - Background workflow processing with @Async
-- ✅ **Concurrent Processing** - Multiple workflows running simultaneously
-- ✅ **Thread-Safe State Management** - Atomic counters and concurrent collections
-- ✅ **Batch Processing** - Process multiple requests efficiently
-- ✅ **Controlled Concurrency** - Manage system load with batch sizes
-- ✅ **Real-Time Statistics** - Track workflow execution metrics
-- ✅ **Stress Testing** - Test system limits and throughput
+- ✅ **Concurrent cases** — many cases started at once from a thread pool, no locking or retry needed
+- ✅ **Multiple engines** — four `memory` engines; each request goes to one of them
+- ✅ **Engine selection strategies** — round robin, priority, hash, type, random, user affinity
+- ✅ **Async execution** — `@Async` single requests, `CompletableFuture` batches
+- ✅ **Stateless tasks** — singleton `@Task` beans shared by all concurrent cases
+- ✅ **Statistics** — completed / failed counts and cases per engine
 
 ## Architecture
 
 ```
-Controller → @Async Service → Thread Pool (10-50 threads)
-                    ↓
-          Concurrent Workflows (thread-safe)
-                    ↓
-          Memory Storage (synchronized)
-                    ↓
-          Statistics Tracking (atomic)
+Controller -> ConcurrentWorkflowService -> taskExecutor pool (10-50 threads)
+                    |                              |
+          EngineSelectionStrategy        WorkflowEngine.startWorkflow(id, engine, steps, vars)
+                                                   |
+                      validateRequest -> processData -> generateResult -> notifyUser
 ```
 
-### Concurrency Model
+Why no locking: `WorkflowEngine` uses a **new `RuntimeService` for every operation**, so cases with
+different ids run concurrently. Only operations on the *same* case must be serialized by the caller
+(here every request has its own case id). The tasks keep no state: each case's data lives in its
+process variables.
 
-- **Thread Pool**: 10 core threads, up to 50 max threads
-- **Queue**: 100 pending workflows
-- **Thread Safety**: Memory storage with synchronized methods
-- **Async Execution**: Spring's `@Async` with `CompletableFuture`
+## Running
 
-## Running the Example
-
-### Prerequisites
-
-```bash
-# From the root project directory
-mvn clean install
-```
-
-### Start the Application
+Requirements: JDK 25, Maven, and the starter installed locally (`mvn install` at the repository root).
 
 ```bash
 cd example/concurrent-workflow-execution
 mvn spring-boot:run
 ```
 
-The application will start on `http://localhost:8081`
+The application listens on `http://localhost:8081`.
 
-## API Endpoints
+## API
 
-### 1. Process 10 Requests Concurrently
+### Single request (async)
 
 ```bash
-curl -X POST http://localhost:8081/api/processing/batch/small
+curl -X POST http://localhost:8081/api/processing/single \
+  -H "Content-Type: application/json" \
+  -d '{"requestId": "R1", "userId": "u1", "type": "IMAGE_PROCESSING", "dataItems": ["a", "b"], "priority": 8}'
+
+# with a specific strategy
+curl -X POST http://localhost:8081/api/processing/single/PRIORITY_BASED \
+  -H "Content-Type: application/json" \
+  -d '{"requestId": "R2", "userId": "u1", "type": "VIDEO_PROCESSING", "dataItems": ["a"], "priority": 2}'
 ```
 
-**Response:**
+Both answer `{"status": "accepted", ...}` immediately; the case runs on the pool.
+
+### State of a request's case
+
+```bash
+curl http://localhost:8081/api/processing/requests/R1
+```
+
 ```json
-{
-  "status": "completed",
-  "requestsProcessed": 10,
-  "duration": "2500ms",
-  "message": "Processed 10 requests concurrently"
-}
+{"requestId": "R1", "status": "COMPLETED", "workBasket": null, "error": null, "processedCount": 2, "resultId": "RESULT-R1"}
 ```
 
-### 2. Process 50 Requests Concurrently
+A request with no data items fails at `validateRequestTask`:
+`{"status": "FAILED", "workBasket": "workflow_error", "error": "No data items", ...}`.
+
+### Batches
 
 ```bash
-curl -X POST http://localhost:8081/api/processing/batch/medium
-```
-
-**Response:**
-```json
-{
-  "status": "completed",
-  "requestsProcessed": 50,
-  "duration": "8500ms",
-  "averagePerRequest": "170ms",
-  "message": "Processed 50 requests concurrently"
-}
-```
-
-### 3. Process 100 Requests with Controlled Concurrency
-
-```bash
-curl -X POST http://localhost:8081/api/processing/batch/large
-```
-
-**Response:**
-```json
-{
-  "status": "completed",
-  "requestsProcessed": 100,
-  "duration": "15000ms",
-  "averagePerRequest": "150ms",
-  "batchSize": 20,
-  "message": "Processed 100 requests with controlled concurrency"
-}
-```
-
-### 4. Stress Test (Custom Count)
-
-```bash
+curl -X POST http://localhost:8081/api/processing/batch/small    # 10 requests concurrently
+curl -X POST http://localhost:8081/api/processing/batch/medium   # 50 requests concurrently
+curl -X POST http://localhost:8081/api/processing/batch/large    # 100 requests, batches of 20
 curl -X POST "http://localhost:8081/api/processing/stress-test?count=200"
 ```
 
-**Response:**
-```json
-{
-  "status": "completed",
-  "requestsProcessed": 200,
-  "duration": "25000ms",
-  "averagePerRequest": "125ms",
-  "stats": {
-    "totalStarted": 200,
-    "totalCompleted": 200,
-    "totalFailed": 0,
-    "currentlyRunning": 0
-  },
-  "throughput": "8.00 requests/second"
-}
-```
-
-### 5. Get Real-Time Statistics
+### Statistics and strategies
 
 ```bash
 curl http://localhost:8081/api/processing/stats
-```
-
-**Response:**
-```json
-{
-  "totalStarted": 360,
-  "totalCompleted": 360,
-  "totalFailed": 0,
-  "currentlyRunning": 0
-}
-```
-
-### 6. Reset Statistics
-
-```bash
 curl -X POST http://localhost:8081/api/processing/stats/reset
+curl http://localhost:8081/api/processing/strategies
 ```
 
-## Example Output
-
-When processing requests concurrently, you'll see interleaved logging:
-
-```
-00:12:34.123 [workflow-1] - [REQ-abc123] Validating request - Type: IMAGE_PROCESSING, Items: 3
-00:12:34.125 [workflow-2] - [REQ-def456] Validating request - Type: VIDEO_PROCESSING, Items: 3
-00:12:34.127 [workflow-3] - [REQ-ghi789] Validating request - Type: DATA_ANALYSIS, Items: 3
-
-00:12:34.234 [workflow-1] - [REQ-abc123] Processing 3 data items...
-00:12:34.236 [workflow-2] - [REQ-def456] Processing 3 data items...
-00:12:34.238 [workflow-3] - [REQ-ghi789] Processing 3 data items...
-
-00:12:35.123 [workflow-1] - [REQ-abc123] Processed 3 items in 889ms
-00:12:35.456 [workflow-2] - [REQ-def456] Processed 3 items in 1220ms
-00:12:35.234 [workflow-3] - [REQ-ghi789] Processed 3 items in 996ms
-
-================================================
-Batch processing completed
-Total requests: 10
-Duration: 2500ms
-Average: 250ms per request
-================================================
+```json
+{"totalStarted": 50, "totalCompleted": 50, "totalFailed": 0, "currentlyRunning": 0,
+ "casesPerEngine": {"processing-engine-0": 13, "processing-engine-1": 13, "processing-engine-2": 12, "processing-engine-3": 12}}
 ```
 
-## Performance Characteristics
+## Implementation
 
-### Processing Times by Type
-
-| Processing Type | Time per Item | Total for 3 Items |
-|----------------|---------------|-------------------|
-| IMAGE_PROCESSING | 200ms | ~600ms |
-| VIDEO_PROCESSING | 500ms | ~1500ms |
-| DOCUMENT_PROCESSING | 150ms | ~450ms |
-| DATA_ANALYSIS | 300ms | ~900ms |
-| REPORT_GENERATION | 400ms | ~1200ms |
-
-### Throughput Benchmarks
-
-| Batch Size | Sequential Time | Concurrent Time | Speedup |
-|-----------|-----------------|-----------------|---------|
-| 10 requests | ~9000ms | ~2500ms | 3.6x |
-| 50 requests | ~45000ms | ~8500ms | 5.3x |
-| 100 requests | ~90000ms | ~15000ms | 6.0x |
-
-*Actual times vary based on system resources and request types*
-
-## Key Implementation Details
-
-### Async Workflow Execution
+### Starting a case on the selected engine
 
 ```java
-@Async
-public CompletableFuture<String> processRequestAsync(DataProcessingRequest request) {
-    return CompletableFuture.supplyAsync(() -> {
-        workflowFactory.builder(request.getRequestId())
-            .task("validaterequesttask")
-            .task("processdatatask")
-            .task("generateresulttask")
-            .task("notifyusertask")
-            .variable("request", request)
-            .start();
+public static final List<String> STEPS =
+        List.of("validateRequestTask", "processDataTask", "generateResultTask", "notifyUserTask");
 
-        return request.getRequestId();
-    });
+public CaseStatus process(DataProcessingRequest request, String strategyName) {
+    String engineName = getStrategy(strategyName).selectEngine(request, availableEngines);
+    WorkflowContext ctx = workflowEngine.startWorkflow(
+            request.getRequestId(), engineName, STEPS,
+            Map.of("userId", request.getUserId(),
+                   "type", request.getType().name(),
+                   "dataItems", List.copyOf(request.getDataItems()),
+                   "priority", request.getPriority()));
+    return workflowEngine.statusOf(ctx);   // COMPLETED / PENDING / FAILED
 }
 ```
 
-### Thread Pool Configuration
+`availableEngines` are the configured engine names (`WorkflowRuntimes.names()`).
+
+### Concurrent batch
 
 ```java
-@Bean(name = "taskExecutor")
-public Executor taskExecutor() {
-    ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-    executor.setCorePoolSize(10);      // Min threads
-    executor.setMaxPoolSize(50);       // Max concurrent workflows
-    executor.setQueueCapacity(100);    // Queue size
-    executor.setThreadNamePrefix("workflow-");
-    executor.initialize();
-    return executor;
-}
+List<CompletableFuture<CaseStatus>> futures = requests.stream()
+        .map(r -> CompletableFuture.supplyAsync(() -> process(r, defaultStrategyName), executor))
+        .toList();
+CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)).join();
 ```
 
-### Thread-Safe Statistics
+`executor` is the `taskExecutor` bean (`ConcurrentWorkflowApplication`: 10 core / 50 max threads,
+queue of 100). Single requests use `@Async("taskExecutor")`.
+
+### Stateless task
 
 ```java
-private final AtomicInteger totalWorkflowsStarted = new AtomicInteger(0);
-private final AtomicInteger totalWorkflowsCompleted = new AtomicInteger(0);
-private final ConcurrentHashMap<String, WorkflowStatus> workflowStatuses = new ConcurrentHashMap<>();
+@Task("processDataTask")
+public class ProcessDataTask implements ContextualTask {
 
-// Thread-safe increment
-totalWorkflowsStarted.incrementAndGet();
-```
-
-### Batch Processing with Controlled Concurrency
-
-```java
-public void processWithControlledConcurrency(
-    List<DataProcessingRequest> requests,
-    int batchSize
-) {
-    for (int i = 0; i < requests.size(); i += batchSize) {
-        int end = Math.min(i + batchSize, requests.size());
-        List<DataProcessingRequest> batch = requests.subList(i, end);
-
-        processBatchConcurrently(batch);
+    @Override
+    public TaskResponse execute(WorkflowContext ctx) {
+        List<String> items = dataItems(ctx);
+        for (String ignored : items) {
+            sleep(millisPerItem(string(ctx, TYPE)));   // simulated work
+        }
+        Variables.set(ctx, PROCESSED_COUNT, items.size());
+        return StepResponses.proceed();
     }
 }
 ```
 
-## Thread Safety Guarantees
+### Processing time per item
 
-### Memory Storage (Thread-Safe)
+| Type | Time per item |
+|------|---------------|
+| IMAGE_PROCESSING | 200ms |
+| VIDEO_PROCESSING | 500ms |
+| DOCUMENT_PROCESSING | 150ms |
+| DATA_ANALYSIS | 300ms |
+| REPORT_GENERATION | 400ms |
+
+## Configuration
 
 ```yaml
+processing:
+  engine-selection:
+    # ROUND_ROBIN | PRIORITY_BASED | HASH_BASED | TYPE_BASED | RANDOM | USER_AFFINITY
+    strategy: ROUND_ROBIN
+
 workflow:
   engines:
-    - name: processing-engine
+    - name: processing-engine-0
       storage:
-        type: MEMORY  # Synchronized methods for thread safety
+        type: memory
+    - name: processing-engine-1
+      storage:
+        type: memory
+    - name: processing-engine-2
+      storage:
+        type: memory
+    - name: processing-engine-3
+      storage:
+        type: memory
 ```
 
-The Memory storage implementation uses:
-- `synchronized` methods for all operations
-- `ConcurrentHashMap` for lock tracking
-- Thread-safe counter management
+`processing.engine-selection.strategy` belongs to this example; the `workflow.*` keys are the
+starter's. See [ENGINE_SELECTION_STRATEGIES.md](ENGINE_SELECTION_STRATEGIES.md) for each strategy.
 
-### Workflow Isolation
+## Tuning
 
-Each workflow execution is isolated:
-- ✅ Separate workflow context per request
-- ✅ Independent variable scopes
-- ✅ No shared mutable state between workflows
-- ✅ Thread-safe storage backend
+- Thread pool: `taskExecutor()` in `ConcurrentWorkflowApplication`.
+- `workflow.runtime.threads` only sizes the pool for parallel route branches (none here).
+- With `jdbc` storage, every engine can share the same tables; cases then survive restarts and can be
+  resumed from any instance.
 
-## Stress Testing
+## Related examples
 
-### Test System Limits
-
-```bash
-# Process 500 requests
-curl -X POST "http://localhost:8081/api/processing/stress-test?count=500"
-
-# Process 1000 requests
-curl -X POST "http://localhost:8081/api/processing/stress-test?count=1000"
-```
-
-### Monitor System Resources
-
-```bash
-# Watch thread count
-watch -n 1 'jps -v | grep ConcurrentWorkflowApplication'
-
-# Monitor statistics in real-time
-watch -n 1 'curl -s http://localhost:8081/api/processing/stats'
-```
-
-## Tuning Concurrency
-
-### Adjust Thread Pool Size
-
-Edit `ConcurrentWorkflowApplication.java`:
-
-```java
-executor.setCorePoolSize(20);      // Increase for more parallelism
-executor.setMaxPoolSize(100);      // Higher max for burst capacity
-executor.setQueueCapacity(200);    // Larger queue for buffering
-```
-
-### Adjust Batch Sizes
-
-```bash
-# Smaller batches for lower memory usage
-curl -X POST "http://localhost:8081/api/processing/batch/large"  # Uses batch size 20
-
-# Custom implementation for different batch sizes
-```
-
-## Learning Points
-
-1. **Async Processing** - Using Spring's `@Async` for background execution
-2. **Thread Safety** - Atomic operations and concurrent collections
-3. **Performance** - Concurrent execution dramatically improves throughput
-4. **Resource Management** - Thread pool configuration and limits
-5. **Monitoring** - Real-time statistics and performance tracking
-6. **Scalability** - Handling hundreds of concurrent workflows
-
-## Troubleshooting
-
-### Issue: Workflows Running Sequentially
-
-**Cause**: Thread pool exhausted
-**Solution**: Increase `maxPoolSize` or reduce concurrent load
-
-### Issue: Out of Memory
-
-**Cause**: Too many workflows in queue
-**Solution**: Reduce `queueCapacity` or use controlled concurrency
-
-### Issue: Poor Performance
-
-**Cause**: Too few threads
-**Solution**: Increase `corePoolSize` based on CPU cores
-
-## Best Practices
-
-1. ✅ **Use Thread Pools** - Don't create unlimited threads
-2. ✅ **Monitor Statistics** - Track workflow execution metrics
-3. ✅ **Handle Failures** - Implement proper error handling
-4. ✅ **Control Concurrency** - Use batch processing for large workloads
-5. ✅ **Test Limits** - Stress test before production deployment
-
-## Next Steps
-
-- Add retry logic for failed workflows
-- Implement priority queues for high-priority requests
-- Add distributed tracing for workflow monitoring
-- Implement workflow cancellation
-- Add metrics integration (Micrometer/Prometheus)
-
-## Related Examples
-
-- `complex-ecommerce-workflow` - Complex task and routing example
-- `simple-payment-processing` - Basic workflow example
+- `exemple_simple_process_payement` — basic workflow
+- `complex-ecommerce-workflow` — routes, pend/resume, failures

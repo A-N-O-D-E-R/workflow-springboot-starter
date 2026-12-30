@@ -1,473 +1,168 @@
-# Workflow Example Application
+# Simple Payment Processing Example
 
-A complete working example demonstrating the Workflow Spring Boot Starter with `@Task` annotation and fluent API.
+The smallest useful application of the Workflow Spring Boot Starter: an order runs through a
+two-step workflow `validateOrderTask -> processPaymentTask` on an in-memory engine.
 
-## Overview
+It shows:
+- tasks as `@Task` beans implementing `ContextualTask`
+- starting a case with `WorkflowEngine.startWorkflow(caseId, engine, beanNames, variables)`
+- passing data through process variables (`Variables.get` / `Variables.set`)
+- failing a step with `StepResponses.error(...)` and reading the case back with `caseInfo`
 
-This example application demonstrates:
-- ✅ Task registration using `@Task` annotation
-- ✅ Fluent workflow builder API
-- ✅ REST API for triggering workflows
-- ✅ In-memory storage configuration
-- ✅ Order processing workflow with validation and payment
+## Running
 
-## Running the Application
-
-### Prerequisites
-
-- Java 17+
-- Maven 3.6+
-
-### Build and Run
+Requirements: JDK 25, Maven, and the starter installed locally (`mvn install` at the repository root).
 
 ```bash
-# Build the parent starter first (from root directory)
-cd ..
-mvn clean install
-
-# Then build and run the example
-cd example
-mvn clean spring-boot:run
+cd example/exemple_simple_process_payement
+mvn spring-boot:run
 ```
 
-The application will start on `http://localhost:8080`
+The application listens on `http://localhost:8080`.
 
----
+## API
 
-## API Endpoints
-
-### Create an Order (Valid)
+### Create a valid order
 
 ```bash
 curl -X POST http://localhost:8080/api/orders \
   -H "Content-Type: application/json" \
-  -d '{
-    "customerName": "John Doe",
-    "amount": 99.99
-  }'
+  -d '{"customerName": "John Doe", "amount": 99.99}'
 ```
 
-**Expected Response:**
 ```json
-{
-  "orderId": "8f7a3c21-9d4e-4b5a-8c12-1e3f4a5b6c7d",
-  "customerName": "John Doe",
-  "amount": 99.99,
-  "status": "PAYMENT_PROCESSED"
-}
+{"orderId": "8f7a3c21-...", "customerName": "John Doe", "amount": 99.99, "status": "PAYMENT_PROCESSED"}
 ```
 
-### Create an Order (Invalid - zero amount)
+### Create an invalid order (zero amount)
 
 ```bash
 curl -X POST http://localhost:8080/api/orders \
   -H "Content-Type: application/json" \
-  -d '{
-    "customerName": "Jane Smith",
-    "amount": 0
-  }'
+  -d '{"orderId": "o2", "customerName": "Jane Smith", "amount": 0}'
 ```
 
-**Expected Response:**
 ```json
-{
-  "orderId": "a1b2c3d4-e5f6-7g8h-9i0j-k1l2m3n4o5p6",
-  "customerName": "Jane Smith",
-  "amount": 0,
-  "status": "INVALID"
-}
+{"orderId": "o2", "customerName": "Jane Smith", "amount": 0.0, "status": "INVALID"}
 ```
 
-### Health Check
+### Read the state of an order's case
 
 ```bash
-curl http://localhost:8080/api/orders/health
+curl http://localhost:8080/api/orders/o2
 ```
 
-**Response:**
+```json
+{"orderId": "o2", "caseStatus": "FAILED", "orderStatus": "INVALID", "workBasket": "workflow_error",
+ "pendingStep": "start", "error": "Order amount must be positive"}
 ```
-Order workflow service is healthy
+
+`caseStatus` is `COMPLETED`, `PENDING`, `FAILED`, `CANCELLED` or `RUNNING`. A failed step pends the
+case in the error work basket (`workflow.runtime.error-workbasket`, default `workflow_error`).
+
+### Other endpoints
+
+```bash
+curl http://localhost:8080/api/orders/health   # liveness
+curl http://localhost:8080/api/debug/tasks     # @Task beans discovered by the starter
 ```
 
----
+`test-requests.sh` sends a few sample requests.
 
-## Workflow Flow
+## Code walkthrough
 
-The application processes orders through a two-step workflow:
+### Tasks
 
-### 1. ValidateOrderTask
-- **Purpose**: Validates the order
-- **Logic**: Checks if amount > 0
-- **Success**: Sets status to `VALIDATED`, proceeds to next task
-- **Failure**: Sets status to `INVALID`, workflow pends with error
-
-### 2. ProcessPaymentTask
-- **Purpose**: Processes payment for validated orders
-- **Logic**: Verifies order is `VALIDATED`, then processes payment
-- **Success**: Sets status to `PAYMENT_PROCESSED`
-- **Failure**: Cannot process if order not validated
-
-### Task Registration
-
-Tasks are automatically discovered using the `@Task` annotation:
+Tasks are singleton beans shared by every case, so they keep no per-order state: they read their
+inputs from the process variables and write their results back.
 
 ```java
-@Task("validateOrderTask")  // Auto-discovered and registered Bean as Spring Component
-public class ValidateOrderTask implements InvokableTask {
-    // Task implementation
-}
-```
-
-**Task Names:**
-- `ValidateOrderTask` → task name: `validateordertask`
-- `ProcessPaymentTask` → task name: `processpaymenttask`
-
----
-
-## Project Structure
-
-```
-example/
-├── src/main/java/com/anode/workflow/example/
-│   ├── WorkflowExampleApplication.java      # Main Spring Boot application
-│   │
-│   ├── controller/
-│   │   ├── OrderController.java             # REST API endpoints
-│   │   └── DebugController.java             # Debug/diagnostics endpoints
-│   │
-│   ├── service/
-│   │   └── OrderWorkflowService.java        # Workflow orchestration (uses FluentBuilder)
-│   │
-│   ├── task/
-│   │   ├── ValidateOrderTask.java           # @Task - Order validation
-│   │   └── ProcessPaymentTask.java          # @Task - Payment processing
-│   │
-│   └── model/
-│       └── Order.java                       # Order domain model
-│
-└── src/main/resources/
-    └── application.yml                      # Application configuration
-```
-
----
-
-## Configuration
-
-The example uses the following configuration (`application.yml`):
-
-```yaml
-workflow:
-  engines:
-    - name: order-engine              # Engine for order processing
-      storage:
-        type: memory                  # In-memory storage (non-persistent)
-      sla:
-        enabled: false                # SLA monitoring disabled
-
-  scan-base-package: com.anode        # Package to scan for @Task annotations
-```
-
-### Storage Configuration
-
-Uses **in-memory storage** for simplicity:
-- ✅ Fast and simple
-- ⚠️ Data lost on restart
-- ✅ Perfect for development and testing
-
-For production, switch to JPA storage:
-```yaml
-workflow:
-  engines:
-    - name: order-engine
-      storage:
-        type: jpa  # Persistent database storage
-```
-
----
-
-## Code Walkthrough
-
-### 1. Task Definition with @Task Annotation
-
-**ValidateOrderTask.java:**
-```java
-@Task("validateOrderTask")                    // Auto-discovered by TaskScanner
-public class ValidateOrderTask implements InvokableTask {
+@Task("validateOrderTask")
+public class ValidateOrderTask implements ContextualTask {
 
     @Override
-    public TaskResponse executeStep() {
-        // Validation logic
-        if (order.getAmount() > 0) {
-            order.setStatus("VALIDATED");
-            return new TaskResponse(StepResponseType.OK_PROCEED, null, null);
+    public TaskResponse execute(WorkflowContext context) {
+        Long amountCents = (Long) Variables.get(context, "amountCents");
+        if (amountCents != null && amountCents > 0) {
+            Variables.set(context, "status", "VALIDATED");
+            return StepResponses.proceed();
         }
-        return new TaskResponse(StepResponseType.ERROR_PEND, null, null);
+        Variables.set(context, "status", "INVALID");
+        return StepResponses.error("Order amount must be positive");
     }
 }
 ```
 
-**Key Points:**
-- `@Task` - Marks for automatic workflow registration
-- Task name: `validateordertask` (lowercase class name)
+The default component factory resolves each step's component by bean name: no factory class to
+write.
 
-### 2. Workflow Orchestration with Fluent Builder
+### Starting the workflow
 
-**OrderWorkflowService.java:**
 ```java
 @Service
 @RequiredArgsConstructor
 public class OrderWorkflowService {
 
-    private final FluentWorkflowBuilderFactory workflowFactory;
+    private final WorkflowEngine workflowEngine;
 
     public Order processOrder(Order order) {
-        String orderId = UUID.randomUUID().toString();
-        order.setOrderId(orderId);
+        long amountCents = Math.round(order.getAmount() * 100);
+        WorkflowContext ctx = workflowEngine.startWorkflow(
+                order.getOrderId(),
+                "order-engine",
+                List.of("validateOrderTask", "processPaymentTask"),
+                Map.of("customerName", order.getCustomerName(), "amountCents", amountCents));
 
-        // Build and execute workflow using fluent API
-        workflowFactory.builder(orderId)
-            .engine("order-engine")                  // Select engine
-            .task("validateOrderTask")               // First task (use bean name)
-            .task("processPaymentTask")              // Second task (use bean name)
-            .variable("order", order)                // Pass order as variable
-            .start();                                // Execute workflow
-
+        CaseStatus caseStatus = workflowEngine.statusOf(ctx);   // COMPLETED / PENDING / FAILED
+        order.setStatus((String) Variables.get(ctx, "status"));
         return order;
     }
 }
 ```
 
-**Key Points:**
-- Inject `FluentWorkflowBuilderFactory`
-- Chain tasks in execution order
-- Pass data via `.variable()`
-- `.start()` executes the workflow
+Process variables are simple values (`String`, `Long`, ...) so their type is inferred and they
+persist as readable values with any storage.
 
-### 3. REST API Integration
-
-**OrderController.java:**
-```java
-@RestController
-@RequestMapping("/api/orders")
-@RequiredArgsConstructor
-public class OrderController {
-
-    private final OrderWorkflowService orderWorkflowService;
-
-    @PostMapping
-    public ResponseEntity<Order> createOrder(@RequestBody Order order) {
-        Order processedOrder = orderWorkflowService.processOrder(order);
-        return ResponseEntity.ok(processedOrder);
-    }
-}
-```
-
----
-
-## Testing the Example
-
-### 1. Start the Application
-
-```bash
-mvn spring-boot:run
-```
-
-### 2. Test Valid Order
-
-```bash
-curl -X POST http://localhost:8080/api/orders \
-  -H "Content-Type: application/json" \
-  -d '{"customerName": "Alice", "amount": 150.00}'
-```
-
-**Console Output:**
-```
-2025-11-15 14:30:01.234 INFO  - Validating order: 8f7a3c21-...
-2025-11-15 14:30:01.235 INFO  - Order 8f7a3c21-... validated successfully
-2025-11-15 14:30:01.236 INFO  - Processing payment for order: 8f7a3c21-...
-2025-11-15 14:30:01.237 INFO  - Payment processed for order 8f7a3c21-..., amount: $150.00
-```
-
-### 3. Test Invalid Order
-
-```bash
-curl -X POST http://localhost:8080/api/orders \
-  -H "Content-Type: application/json" \
-  -d '{"customerName": "Bob", "amount": -10}'
-```
-
-**Console Output:**
-```
-2025-11-15 14:31:15.123 INFO  - Validating order: a1b2c3d4-...
-2025-11-15 14:31:15.124 WARN  - Order a1b2c3d4-... validation failed
-```
-
----
-
-## Extending the Example
-
-### Add a New Task
-
-**1. Create the Task Class:**
+### Reading a case back
 
 ```java
-@Task("sendConfirmationTask")
-public class SendConfirmationTask implements InvokableTask {
-
-    @Override
-    public TaskResponse executeStep() {
-        // Send confirmation email
-        logger.info("Sending confirmation email...");
-        return new TaskResponse(StepResponseType.OK_PROCEED, null, null);
-    }
-}
+workflowEngine.caseInfo(orderId, "order-engine")
+        .map(info -> info.status() + " " + info.variables().getString("status"));
 ```
 
-**2. Add to Workflow:**
-
-```java
-workflowFactory.builder(orderId)
-    .task("validateOrderTask")
-    .task("processpaymentTask")
-    .task("sendConfirmationTask")  // ← New task
-    .variable("order", order)
-    .start();
-```
-
-That's it! The task is automatically discovered and integrated.
-
-### Add Custom Event Handler
-
-```java
-@Component
-@WorkflowEventHandler
-public class OrderEventHandler implements EventHandler {
-
-    @Override
-    public void onEvent(WorkflowEvent event) {
-        logger.info("Workflow event: {} for case: {}",
-            event.getType(), event.getCaseId());
-    }
-}
-```
-
-### Switch to JPA Storage
-
-**Update application.yml:**
+## Configuration
 
 ```yaml
 workflow:
+  runtime:
+    threads: 0                 # no parallel routes: run steps on the calling thread
   engines:
-    - name: order-engine
+    - name: order-engine       # the first engine is the default one
       storage:
-        type: jpa  # ← Change from memory to jpa
-
-spring:
-  datasource:
-    url: jdbc:h2:file:./data/workflowdb
-    driver-class-name: org.h2.Driver
-  jpa:
-    hibernate:
-      ddl-auto: update
+        type: memory           # memory | file | jdbc | custom
 ```
 
----
+`memory` storage is lost on restart. For durable storage use `jdbc` (PostgreSQL) — see the
+[main README](../../README.md).
 
-## Debugging
-
-### View Registered Tasks
-
-Add a debug endpoint:
+## Adding a task
 
 ```java
-@RestController
-@RequestMapping("/api/debug")
-@RequiredArgsConstructor
-public class DebugController {
-
-    private final TaskScanner taskScanner;
-
-    @GetMapping("/tasks")
-    public Map<String, TaskDescriptor> getAllTasks() {
-        return taskScanner.getRegistry();
+@Task("sendConfirmationTask")
+public class SendConfirmationTask implements ContextualTask {
+    @Override
+    public TaskResponse execute(WorkflowContext context) {
+        log.info("Confirming order {}", context.getCaseId());
+        return StepResponses.proceed();
     }
 }
 ```
 
-**Test:**
-```bash
-curl http://localhost:8080/api/debug/tasks
-```
+and add `"sendConfirmationTask"` to the list of bean names passed to `startWorkflow`.
 
-### Enable Detailed Logging
+## Common issues
 
-```yaml
-logging:
-  level:
-    com.anode.workflow: DEBUG
-    com.anode.workflow.spring: TRACE
-```
-
----
-
-## Common Issues
-
-### Task Not Found
-
-**Error:**
-```
-IllegalArgumentException: No @Task registered with bean name: myTask
-```
-
-**Solution:** Ensure task class name matches:
-```java
-// Class: MyTask → @Task("myTusk")  → "myTusk" is the bean Name
-workflowFactory.builder("case").task("myTusk").start();
-```
-
-### Bean Not Found
-
-**Error:**
-```
-NoSuchBeanDefinitionException: No bean named 'myTask'
-```
-
-**Solution:** Add a String to`@Task` to your task class:
-```java
-@Task("myTask")// ← Required
-public class MyTask implements InvokableTask { ... }
-```
-
----
-
-## Next Steps
-
-**Explore More:**
-1. Add more workflow tasks (shipping, notifications, etc.)
-2. Implement custom event handlers for monitoring
-3. Switch to JPA storage for persistence
-4. Add SLA monitoring
-5. Create multiple workflow engines
-6. Add conditional branching with routes
-
-**See the main [README](../README.md) for more configuration options and advanced features.**
-
----
-
-## Performance Notes
-
-**Current Configuration:**
-- In-memory storage: ~1ms per workflow execution
-- No persistence overhead
-- Suitable for 1000+ req/sec
-
-**With JPA Storage:**
-- Database writes add ~10-50ms latency
-- Persistent across restarts
-- Suitable for production workloads
-
----
-
-## License
-
-See LICENSE file for details.
+- `IllegalArgumentException: No @Task registered with bean name: myTask` — the name given to
+  `startWorkflow` must be the bean name set in `@Task("myTask")`.
+- `Bean 'x' is annotated with @Task but implements neither InvokableTask nor ContextualTask` — the
+  starter checks this at startup.
